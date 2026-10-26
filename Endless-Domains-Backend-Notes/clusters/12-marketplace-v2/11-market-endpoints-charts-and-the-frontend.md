@@ -846,3 +846,7 @@ That last test has two soft spots worth knowing (`market-data.acceptance.spec.ts
 | `market-data.acceptance.spec.ts:79` | Spies on `fetch` while the code uses axios, and omits the series route. |
 | `market-data.health.controller.spec.ts:19` to `:22` | Only asserts `AccessTokenGuard`, so removing `AdminTokenGuard` would not fail a test. |
 | `series/series-builder.spec.ts:248` | Test comment contradicts its own data. |
+
+## Update from the late October 2026 uat pull
+
+The four routes and the series builder did not change in this pull. Two things around them did. The `/market/activity` payload's USD values now come from a price snapshot that can be up to fifteen minutes old, because `MarketActivityJob` uses the new `fetchPricesCached()` (see the update in [10](10-opensea-market-data-pipeline.md)); `/market/stats` still converts at a fresh price on every stats run. And `MarketDataHealthService` is now exported from the module for the admin side. The spec changes in this area are small: `activity.job.spec.ts` mocks `fetchPricesCached`, `market-price.service.spec.ts` gained tests for the cache and the error detail, and `market-data-config.service.spec.ts` covers `MARKET_DATA_ALLOW_LOCAL`.

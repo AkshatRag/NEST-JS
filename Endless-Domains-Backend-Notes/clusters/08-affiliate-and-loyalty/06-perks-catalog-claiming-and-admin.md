@@ -29,3 +29,31 @@ Every one of these insert paths also catches a raw Postgres unique violation, co
 ## The admin side, and the routing trap its own comment calls out
 
 `AdminPerkController` covers full CRUD on perks, bulk activate, deactivate, or tier change across many perks at once, promo code pool management, and both USDT claim and coupon redemption oversight, all gated behind `AccessTokenGuard` and `SuperAdminAccessGuard` together. One structural detail is worth carrying forward if this controller is ever extended, its own comment flags it directly, static routes like `coupon-redemptions` and `usdt-claims` have to be declared before the `:id` wildcard route, because Nest matches routes in declaration order and would otherwise treat the literal word `usdt-claims` as if it were a UUID being passed to `GET /admin/perks/:id`. `getAnalytics` is the one read heavy admin endpoint worth knowing about directly, it returns every perk's supply remaining and total claim count in a single query using a correlated subquery per perk row rather than fetching perks and claims separately and joining them in application code, sorted so the most claimed perks surface first.
+
+## Update from the late October 2026 uat pull
+
+This section covers `dc1ba3e8` to `9fafee5f` (22 October 2026), mainly commit `764cf04e`. The perk types, the catalog query, the translation cache and the admin controller are unchanged. Two things changed in the user facing perk flow.
+
+First, the guard. `GET /perks/my-claims`, `GET /perks/:id` and `POST /perks/:id/claim` now use `DomainHolderGuard` instead of `OgDomainGuard`, so any user who holds a domain of any TLD gets past the ownership step (the guard itself is shown in the [GM note's update section](04-gm-daily-checkin-and-streaks.md)). The claim route's Swagger text now says "Enforces domain ownership, score, supply, duplicate, and expiry checks" instead of ".og domain ownership", and the step comment inside `claimPerk` was updated the same way. The `primaryDomainId` stored on every claim row is now a domain key rather than a token id, as explained in the [reputation note](05-reputation-scoring-system.md); the perk code just passes through whatever is on the user's row.
+
+Second, a real fix to the "already claimed" recovery paths that the earlier part of this note praised. The duplicate lookups match a claim by user OR by domain:
+
+```ts
+// src/components/reputation-gm-perk/perk-admin/repositories/perk-claim.repository.ts (line 38)
+return this.claimRepo.findOne({ where: [{ userId, perkId }, { primaryDomainId, perkId }] });
+```
+
+`findRedemptionByUser` in `perk-coupon.repository.ts` (line 154) has the same OR shape. That is deliberate, a domain may only claim a perk once even after it is sold, but it meant that when a `23505` unique violation was recovered by "look up the row that won and return it as success", the row that came back could be the previous owner's claim on that domain. For a `COUPON` perk or a `PROMO_CODE` or `tbl_perk_coupon` perk, that would hand the new owner the old owner's claim record, including its `perkValueSnapshot` (the revealed promo code). Every recovery path (the coupon pre check at line 394, the coupon insert race at line 410, the promo code race at lines 557 and 580, and both perk coupon recovery branches) now runs the found record through one small helper first:
+
+```ts
+// src/components/reputation-gm-perk/perk/services/perk-user.service.ts (line 597)
+// A duplicate can be matched by user OR by domain (a domain can only claim a perk once, even
+// after a transfer). The recovery paths used to hand back whichever record matched, which could
+// belong to the previous owner of the domain. Only the caller's own record is ever returned.
+private ownRecordOrConflict<T extends { userId?: string }>(existing: T, userId: string): T {
+    if (existing.userId !== userId) throw new ConflictException('You have already claimed this perk');
+    return existing;
+}
+```
+
+So the new owner now gets a 409 instead of someone else's code. The new `perk-user.service.own-claim.spec.ts` (three tests) checks that the caller's own record is returned, that someone else's record throws, and that a record with no `userId` is treated as not the caller's. One wording quirk for the frontend: the 409 says "You have already claimed this perk" even though, in this case, it was the previous owner of the domain who claimed it, so a UI cannot tell from the message alone which situation it is in.

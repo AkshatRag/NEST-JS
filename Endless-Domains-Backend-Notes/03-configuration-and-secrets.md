@@ -98,3 +98,15 @@ The chain id, 137 for Polygon, is a hardcoded constant rather than a key.
 ### Caching of secrets now matters at runtime
 
 This note mentioned that `SecretsService` caches the bundle for the life of the process. That used to be only a startup detail. Now several values behave like runtime switches, `MARKET_DATA_ENABLED` above all, and their code reads them "every tick". Because the bundle is cached forever, flipping the value in AWS still does nothing until the process restarts. The region is also still hardcoded to `us-east-1` inside `SecretsService`.
+
+## Update from the late October 2026 uat pull
+
+Brought forward from `dc1ba3e8` to `uat` `9fafee5f` (22 October 2026). Three configuration changes matter.
+
+`BNB_INFURA_URL` is a new, optional key in the AWS secret. It replaces an Infura project key that used to be hardcoded in the source, and `src/components/no-hardcoded-keys.spec.ts` now fails if a key like that comes back. The old key is still in git history, so it should be rotated (see the findings index).
+
+`MARKET_DATA_ALLOW_LOCAL` is a new key for marketplace v2. Market data jobs now run only when `NODE_ENV` is production or this key is true. A new helper, `isExternalPriceApiAllowed()` in `src/@core/utils/external-price-api.util.ts`, applies a similar rule to CoinGecko calls across the app.
+
+`COINGECKO_API_KEY` is now effectively required. CoinGecko calls moved from the free demo host to the pro host with an `x-cg-pro-api-key` header, so an environment without the key fails every price lookup. `FREENAME_API_URL` is now read for the new streaming search, and the Freename calls got a 20 second timeout.
+
+One caution when reading the "outside production" checks: Terraform sets `NODE_ENV` to production for every ECS environment, `uat` included, so on deployed servers those checks always pass.

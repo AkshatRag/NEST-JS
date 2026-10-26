@@ -36,11 +36,11 @@ for (let startBlock = currentBlock; startBlock > fromBlock; startBlock -= chunkS
 `seedAllRecentDomains`, which is not on any `@Cron` at all but is exposed as the unguarded `GET /api/v1/recent-minted/get-all` route (no `@UseGuards`, only a Swagger `@ApiBearerAuth` label) at `src/components/recentdomains/recent-domains.controllers.ts` line 15, so it runs whenever something external calls that URL rather than per page load, pulls a fixed ratio of results from each source (eight ENS, eight Unstoppable Domains, eight Solana, three Arbitrum, three BNB), replaces the entire `tbl_recent_domain` table with that fresh batch in `RecentDoaminsMangment.addRecentDomain`, and a separate, cheap `getAllRecentMintedDomains` endpoint just reads that table back for the frontend. This is architecturally sound for what it is: expensive, multi chain log scanning happens on a schedule and gets cached in Postgres, so the actual page load is one fast database query. It is also worth noting, because it is the kind of thing worth flagging rather than assuming is fine, that `getRecentBnbDomains` hardcodes a public Infura BNB RPC URL directly in the constructor rather than reading it from config the way every other RPC URL in this same file does:
 
 ```ts
-// src/components/recentdomains/recent-domain.service.ts (line 54, still hardcoded after the v6 upgrade)
-this.bnbProvider = new ethers.JsonRpcProvider('https://bsc-mainnet.infura.io/v3/b1d4662319b343259d5e71620840485a');
+// src/components/recentdomains/recent-domain.service.ts (line 54 as of dc1ba3e8, removed in 107ebfcf, see the late October update)
+this.bnbProvider = new ethers.JsonRpcProvider('https://bsc-mainnet.infura.io/v3/<32 character project id>');
 ```
 
-That is a real, live Infura project id committed straight into source, not a placeholder, sitting right next to a `BNB_URL` config value the constructor already reads and simply does not use for this one provider.
+That was a real Infura project id committed straight into source (fixed in October 2026, see the update at the end of this note), not a placeholder, sitting right next to a `BNB_URL` config value the constructor already reads and simply does not use for this one provider.
 
 ## fetch-domains: an internal event handler wearing an integration's clothes
 
@@ -102,3 +102,19 @@ Fifth, v6 changes what happens when a contract address config value is bad. The 
 The hardcoded Infura key on line 54 is unchanged by the migration and is still a live credential in source.
 
 The spec file `src/components/recentdomains/recent-domain.service.spec.ts` existed before this pull with two Bonfida tests, and commit `71fd2fec` grew it to seven tests. The fixture now uses real looking hex addresses (`0x1111...` to `0x4444...`) for the four contract addresses, for the reason explained above. The five new tests are `testUdNetwork` returning `true` for `{ chainId: 137n }` and `false` for `{ chainId: 56n }` (the `bigint` comparison regression), `getChainName(Number(137n))` returning `'Polygon'`, `getRecentArbDomains` calling `getLogs` with `expect.objectContaining({ address: '0xArbTargetAddress' })` after swapping in a fake contract whose `target` is that string (the `.target` rename regression), and `parseLogWithTimestamp` resolving `'Ethereum'` from a `bigint` `chainId: 1n`. Every chain object is replaced by hand on the service instance (`(service as any).udProvider = { getNetwork: jest.fn()... }`), so these tests verify the v6 call shapes without ever touching a node. For the newer, purpose built way this codebase now reads chain events, see [../12-marketplace-v2/08-the-onchain-event-poller-architecture.md](../12-marketplace-v2/08-the-onchain-event-poller-architecture.md), and for the whole migration see [../12-marketplace-v2/12-ethers-v6-migration-and-the-new-test-suite.md](../12-marketplace-v2/12-ethers-v6-migration-and-the-new-test-suite.md).
+
+## Update from the late October 2026 uat pull
+
+The hardcoded Infura key is out of the source. Commit `107ebfcf` (5 October 2026) changed the constructor of `src/components/recentdomains/recent-domain.service.ts`, and the excerpt above was corrected in place:
+
+```ts
+// src/components/recentdomains/recent-domain.service.ts (lines 38 to 39 and 56)
+// Infura BSC endpoint (contains the API key), must come from Secrets Manager, never from source.
+const BNB_INFURA_URL = this.configService.get<string>('BNB_INFURA_URL');
+...
+this.bnbProvider = new ethers.JsonRpcProvider(BNB_INFURA_URL || BNB_URL);
+```
+
+So there is a new optional secret key, `BNB_INFURA_URL`, falling back to the existing `BNB_URL`. The same commit added `src/components/no-hardcoded-keys.spec.ts`, a simple guard test that reads every `.ts` file under `src/components` and fails if any contains `infura.io/v3/` followed by a 32 character hex id. That is a cheap and effective pattern to copy for any secret shape you know.
+
+Two honest caveats. The old key is still in the git history of every clone (it was in the file from before `a131b429` until `107ebfcf`), so removing it from the current file does not make it secret again; it should be rotated in the Infura dashboard, and nothing in the repository shows whether that happened. And the guard test only scans `src/components`, not `src/@core` or scripts. The other bugs listed in the previous update (the `undefined` return from `getRecentBnbDomains`, providers without `staticNetwork`, the overwritten `ETH_URL` provider) are unchanged.

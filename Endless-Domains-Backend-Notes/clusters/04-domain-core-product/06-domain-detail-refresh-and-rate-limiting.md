@@ -86,3 +86,38 @@ The new route belongs to marketplace v2 (see [../12-marketplace-v2/01-what-marke
 Second, the Freename leg of the refresh (line 37 of the excerpt) now gets a 45 second timeout instead of the shared 8 second default, in `src/components/alchmey/freename-alchmey/freename-alchmey.serveice.ts` line 123. The commit's own comment explains why that was urgent: when Freename's paginated `zones/self` call timed out, the refresh carried on with an empty Freename result, and `bulkUpdateDomainDetailBlockChain` at line 49, which deletes the user's existing rows before inserting the fresh batch, then erased every Freename domain the user had on file. So replacing the stored snapshot, as described above (a hard delete of every row for the user followed by an insert, inside one transaction), has a sharp edge: it replaces it with what the providers successfully reported, and a provider failure that is swallowed somewhere upstream looks identical to "the user owns nothing on that chain". The longer timeout makes the Freename case rarer but does not change that underlying design, the same risk exists for any of the six providers whose failure is converted into an empty array instead of an error. Details in [../05-blockchain-infrastructure/06-alchemy-and-the-alchmey-folder.md](../05-blockchain-infrastructure/06-alchemy-and-the-alchmey-folder.md).
 
 Third, the BNB leg (line 39 of the excerpt) is now slower per domain. Commit `546e26e9` made `BnbAlchmeyService.getDomainExpiry` read the expiry directly from the SPACE ID base registrar with web3.js before falling back to the indexer, which adds one database lookup and one BNB RPC call per BNB domain, run sequentially inside a `for` loop. That makes this already expensive route a little more expensive, and is one more reason the dedicated limiter above is worth keeping. The new code also has a `"0"` expiry edge case covered in the same alchemy note. None of the other providers in the excerpt changed in this pull apart from the general ethers v6 migration, described in [../12-marketplace-v2/12-ethers-v6-migration-and-the-new-test-suite.md](../12-marketplace-v2/12-ethers-v6-migration-and-the-new-test-suite.md).
+
+## Update from the late October 2026 uat pull
+
+Three changes, all in `src/components/domain/domain-detail/`.
+
+First, the provider fan out was pulled out of `refreshDomainDetailData` into a private `fetchDomainDataForUser(userId)` (line 213) that only reads from providers and writes nothing. `refreshDomainDetailData` (line 246) now just calls it, then does the same delete and insert and emits the same `domain.sync.completed` event as before. The refactor exists so a second caller could reuse the fetch.
+
+Second, a real bug in the excerpt above was fixed in that same code. The UD on Base leg used to pass `DomainProvider.UNSTOPPABLE_DOMAINS` (`'UD'`), so Base domains were stored labelled as UD's primary chain. Line 228 now passes `DomainProvider.UNSTOPPABLE_DOMAINS_BASE` (`'UDBASE'`). Existing rows only get the corrected label after a refresh, which is what the next change is for.
+
+Third, the second caller: a super admin endpoint to resync a few users' domains, added in commit `9a2b2530` and tightened in `2f51f97b`.
+
+```ts
+// src/components/domain/domain-detail/domain-detail.controller.ts (lines 74 to 88)
+/**
+ * Admin re-sync for a few users, used to repair provider or chain labels. Dry run by default:
+ * it returns what would change and writes nothing unless dryRun is explicitly false.
+ */
+@ApiBearerAuth('defaultBearerAuth')
+@Post('/admin/resync')
+@UseGuards(SuperAdminOnlyGuard)
+public async adminResyncDomains(@Body() body: AdminResyncDomainsDto, @Req() req: Request): Promise<Response> {
+    const userIds = [...new Set(body.userIds)];
+    if (body.dryRun === false) {
+        const actorId = String(req.user?.['userId'] ?? 'unknown');
+        return new Response('Domain resync applied', await this.domainDetailService.applyDomainResync(userIds, body.allowRemovals === true, actorId));
+    }
+    return new Response('Domain resync preview (nothing written)', await this.domainDetailService.previewDomainResync(userIds));
+}
+```
+
+`AdminResyncDomainsDto` (`dto/admin-resync-domains.dto.ts`) takes 1 to 10 UUIDs in `userIds`, plus optional `dryRun` and `allowRemovals` booleans. The safety design is worth studying because it answers the data loss risk described in the previous update. Writing only happens when `dryRun` is literally `false`, so a missing field means preview. For each user, `compareDomainRows` (line 193) matches fetched against stored rows by `domainName|token_id` and counts `added`, `relabelled` (provider or chain label differs) and `wouldRemove` (live stored rows the providers did not return). If `wouldRemove > 0` and `allowRemovals` is not set, that user is skipped with a reason instead of written, because a missing domain may just mean a provider failed. One user failing never stops the next. `applyDomainResync` logs who ran it, against which user ids, and the counts, and deliberately does not emit `domain.sync.completed`, so tenure and other listeners do not run.
+
+`SuperAdminOnlyGuard` is a new subclass of `SuperAdminAccessGuard` that admits only the `superAdmin` role, not `Admin` (see [../10-ai-and-infra-utilities/07-shared-core-building-blocks.md](../10-ai-and-infra-utilities/07-shared-core-building-blocks.md)). This route is not in the `main.ts` limiter list, but ten users per call behind a super admin token is a reasonable trade; each user still costs the same six or seven provider calls as a refresh. The controller still imports `SuperAdminAccessGuard` at line 2 without using it, a leftover from the first version. Four tests in `domain-detail.resync.spec.ts` cover preview, the skip rule, apply without the event, and one failure not stopping the others.
+
+Every insert into `tbl_domain_detail_bc`, from the refresh and from the resync, now also sets `domain_key`, see [09-domain-keys-namehash-identity.md](09-domain-keys-namehash-identity.md).

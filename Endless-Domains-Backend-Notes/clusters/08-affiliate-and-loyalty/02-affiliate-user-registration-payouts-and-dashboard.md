@@ -76,3 +76,16 @@ return {
 Because one affiliate can hold more than one key, `getAffiliateSummaryForAll(userId, ...)` loops over every key belonging to that user's email, sums clicks, sales, and commission across all of them, and, as a side effect, writes that summed commission back onto `AffiliateUserEntity.totalAmount` if it has drifted, `getAffiliateSummaryForAll` is quietly the place that keeps the ledger total in sync with the activity based commission calculation, not a separate reconciliation job. `getAffiliateActivityBreakdownOfAll` produces the chart data behind that summary, grouping the same raw action strings from the activity table into six human labeled buckets, "Domain Added to Cart", "Opened Cart View", "User Started the Checkout Process", and so on, the exact same grouping logic that appears again, nearly copy pasted, inside the Excel report generator covered in the previous note.
 
 There is also a platform wide version of this, `getPlatformAffiliateSummary`, gated by `MarketingAccessGuard` rather than `SuperAdminAccessGuard`, worth noticing as a second, separate admin role that exists specifically for people who need visibility into affiliate performance without needing full super admin rights.
+
+## Update from the late October 2026 uat pull
+
+A small coupon change touches both affiliate folders (commit `0ce5f6ff`, 16 October 2026). `AffiliateCouponDto`, the coupon nested inside `AffiliateKeyDto` when an admin creates a key, gained an optional field:
+
+```ts
+// src/components/affilate/key-managment/dto/affiliate-coupon.dto.ts
+@IsOptional()
+@IsDateString()
+couponStartDate?: string;
+```
+
+Because the app's global `ValidationPipe` runs with `whitelist: true`, an undeclared property used to be stripped silently, so this is what lets a start date travel through at all. The affiliate key email template (`affiliate-key.hbs`) now shows a "Starts" row when it is present, and `AffiliateUserService.getAllAffiliateUsersService` includes `couponStartDate` in each key's coupon block. Note the type mismatch: the DTO takes an ISO date string, while `CouponEntity.couponStartDate` is a nullable `bigint` epoch, and `couponExpiryDate` already has the same split. `AffiliateService.createAffiliateKey` passes `data.coupon` straight into the email payload, so the email shows whatever string the admin sent. How the coupon row itself is created from this DTO is in the coupon note in cluster 03.

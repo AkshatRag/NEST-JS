@@ -79,7 +79,7 @@ Notice this method's return type is `void`, not a `Promise`. It calls `mailServi
 
 `LogSnagEvent` (`handlers/logsnag.event.ts`) rides along on the exact same `EventEmitter2` mechanism but for a different destination, LogSnag, a third party product analytics and alerting tool, rather than an email. It listens for `LOGSNAG_TRACK`, `LOGSNAG_IDENTIFY`, and two insight tracking events, and deliberately disables itself entirely unless the running container's name is exactly `endless-production`, a safeguard against a staging or development environment accidentally polluting the real production analytics dashboard with test events.
 
-The `email-test-trigger` folder (`src/@core/utils/email-test-trigger/`) is a small, superadmin only diagnostic tool built entirely for engineers, not real users, it lets someone manually fire any single email template, every template at once, or a fixed list of previously troublesome ones, at a real inbox, without needing to trigger the real underlying business event first. `NonProductionEmailTestGuard` refuses every route in this controller outright if `ENV` is `production`, since these endpoints exist purely to make iterating on an email template's look and feel faster during development, not something that should ever be reachable on the live site.
+The `email-test-trigger` folder (`src/@core/utils/email-test-trigger/`) is a small diagnostic tool, guarded by `SuperAdminAccessGuard` (so the `superAdmin` and `Admin` roles, not superAdmin alone), built entirely for engineers, not real users, it lets someone manually fire any single email template, every template at once, or a fixed list of previously troublesome ones, at a real inbox, without needing to trigger the real underlying business event first. `NonProductionEmailTestGuard` refuses every route in this controller outright if `ENV` is `production`, since these endpoints exist purely to make iterating on an email template's look and feel faster during development, not something that should ever be reachable on the live site.
 
 ## `normalizeEmail`, the small function that keeps two different looking emails pointing at one account
 
@@ -145,3 +145,50 @@ Three honest observations. First, passing a custom `isRetryable` replaces the de
 ### `CustomLoggerService.warn` now writes to the console
 
 This is the shared logger rather than a util, but every service uses it. `src/logger/file-logge.ts` line 87 now adds `console.log(new Date().toISOString(), this.context, message, 'warn')` to `warn()`, matching what `log()` (line 76) and `error()` (line 82) already did. The history behind that one line is instructive. Commit `96f221ec` first added a third CloudWatch transport with `level: 'warn'`, because, as its comment said, the error transport only accepts `error` and the info transport is filtered to exactly `info`, so every `warn()` call in the whole application, including the new poller's notices, "was written nowhere". The very next day, commit `bdd8e80a` removed that transport again and kept only the console line. So the net result on `uat` is that `warn()` messages appear in the process output (and therefore in whatever PM2 or the container runtime collects from stdout), but they are still not shipped to either CloudWatch log group by winston. If you are looking for a warning in CloudWatch and cannot find it, that is why. One more thing worth verifying while you are in that file: `filterOnlyLevel` at line 29 is declared `async`, so it returns a `Promise` wrapping the format rather than a winston format object, and it is that Promise that is passed as `format` to the info transport at line 66. The general logging design is covered at the root level of these notes.
+
+## Update from the late October 2026 uat pull
+
+Checked against `uat` commit `9fafee5f` (22 October 2026). `MailService`, `EmailEventService`, `user.event.ts` and `events.constants.ts` are unchanged, so everything above still holds. What changed is around the edges, almost all of it so the new marketplace v2 emails could reuse existing templates. The full story is in [../12-marketplace-v2/14-marketplace-v2-email-notifications.md](../12-marketplace-v2/14-marketplace-v2-email-notifications.md); here is just what changed in the shared code.
+
+Two event DTOs in `src/@core/utils/events/dto` were widened (commit `72013ea6`). `ListingSuccessBodyContextDto.blockchainTxHash` is now `string | null` and there is a new optional `price`. `DomainSoldBodyContextDto.soldPrice` and `actualAmount` are now `number | string`, and there is a new optional `currencyLabel`. Both constructors only set the optional field when it is passed, so a v1 caller produces exactly the object it did before.
+
+Four partials in `mail/templates-v2/partials` changed. `listing-success.hbs` hides the Transaction Hash row when the hash is empty and shows a Listing Price row when `price` is set. `domain-sold-seller.hbs` prints `<amount> <currencyLabel>` when a label is set and the old `$<amount>` otherwise. That file, `listing-success.hbs` and `domain-purchased-buyer.hbs` now greet with `Hi{{#if name}} {{name}}{{/if}},`, so a missing name gives "Hi," rather than "Hi ,". `affiliate-key.hbs` gained an optional Starts row for `coupon.couponStartDate` (commit `0ce5f6ff`).
+
+The templates got their first tests. `mail/templates-v2/partials-render.spec.ts` (8 tests) renders partials with Handlebars directly, and two snapshot files in the new `mail/__fixtures__/` folder (`listing-success.v1.html`, `domain-sold-seller.v1.html`), rendered before the templates were edited, pin the v1 output byte for byte.
+
+The email test trigger learned about marketplace v2 previews. `email-test-trigger.service.ts` imports `MARKETPLACEV2_EMAIL_PREVIEWS` from `src/components/marketplacev2/notification/preview`. `POST /dev/email/trigger` now accepts eleven extra template names such as `MPV2_SOLD_SELLER` (matched without case, dashes treated as underscores) and uses their real subjects and bodies; `POST /dev/email/trigger-all` sends all eleven to every recipient after the normal templates; and `GET /dev/email/templates` returns a new `marketplacev2` array. `PerTemplateResult.mailType` is now a plain `string` because it can hold a preview name. The registry's sample data for `LISTING_SUCCESS` and `DOMAIN_SOLD_SELLER` now uses v2 style values (`'1,250.00 USDT'`, string amounts, `currencyLabel: 'USDT'`), and the affiliate coupon sample gained `couponStartDate`. Note the dependency direction this creates: a shared `@core` utility now imports from a feature module.
+
+One correction above: the earlier text called this tool "superadmin only". Its controller has always used `SuperAdminAccessGuard`, which admits `Admin` as well, and it still does. The text has been corrected in place.
+
+### New small utilities in `src/@core/utils/` (same pull)
+
+Four small new files joined `src/@core/utils/`, plus a test helper. All are worth knowing because other clusters now import them.
+
+#### `external-price-api.util.ts`, one switch for paid third party price calls
+
+```ts
+// src/@core/utils/external-price-api.util.ts (whole function)
+export function isExternalPriceApiAllowed(): boolean {
+    return process.env.NODE_ENV?.trim() === 'production';
+}
+```
+
+Added in commit `2f51f97b` (16 October). The doc comment says the point is that "a developer machine never spends the shared API quota". The `.trim()` is not decoration: `start:dev` runs `set NODE_ENV=dev && nest start`, and on Windows `set` keeps the space before `&&`, so the raw value is `"dev "`. It is called before every CoinGecko request in `EnsIntegrationService.getEthToUsdRate`, `DomainListingService.updateUsdAmount` and `updateUsdAmountDomainHistory`, `RbacUserRepo.getCryptoPriceToUsdRate` (which then returns its last cached rates, or nulls) and `TasksService.checkWalletBalance`. On deployed servers `NODE_ENV` is `production` regardless of environment, because `terraform/modules/ecs/main.tf` hardcodes it in the container definition (the `NODE_ENV` Terraform variable, default `"development"`, is not what that line uses). So in practice this means "skip on laptops and in Jest", not "skip on uat". The same pull switched those callers from CoinGecko's free demo API (`x-cg-demo-api-key`) to the pro API (`pro-api.coingecko.com`, `x-cg-pro-api-key`), except the cron job.
+
+Commit `fffd8b07` (7 October), whose message says it added CoinGecko caching, is a separate thing: it only touches marketplace v2's market data price service, covered in cluster 12.
+
+#### `web3-provider.util.ts`, transport helpers for web3 v1
+
+`toHttpRpcUrl(url)` turns a websocket RPC URL into its HTTPS twin (`wss://mainnet.infura.io/ws/v3/KEY` becomes `https://mainnet.infura.io/v3/KEY`), and `WS_PROVIDER_OPTIONS` holds the keepalive and auto reconnect options for the one service that still needs a socket. Both came with the connection leak fix in commit `107ebfcf`, explained in [../05-blockchain-infrastructure/02-web3js-and-ethersjs-two-libraries-one-job.md](../05-blockchain-infrastructure/02-web3js-and-ethersjs-two-libraries-one-job.md).
+
+#### `contract-explorer.util.ts`, a chain id to block explorer map
+
+`CONTRACT_EXPLORER_DOMAIN_BY_CHAIN_ID` maps 17 numeric chain ids to explorer origins (`'1'` Etherscan, `'137'` Polygonscan, `'8453'` Basescan, and so on), and `getContractExplorerUrl(chainId, address)` returns `${domain}/address/${address}` or `null` when the chain is unknown or the address is not set yet. Its comment says it mirrors a table in the admin frontend so both show the same link, which means the two copies have to be kept in sync by hand. Its only caller is the builder profile service.
+
+#### `domain-key.util.ts`, the namehash identity
+
+`computeDomainKey`, `withDomainKeys`, `DOMAIN_KEY_PATTERN` and `DOMAIN_KEY_MESSAGE`. These have their own note: [../04-domain-core-product/09-domain-keys-namehash-identity.md](../04-domain-core-product/09-domain-keys-namehash-identity.md).
+
+#### `src/test-utils/web3-tracking.mock.ts`
+
+A fake `web3` module for Jest that never touches the network and records every provider created and whether it was disconnected, so a spec can assert "one client after 100 calls". It is the first shared test helper outside marketplace v2.

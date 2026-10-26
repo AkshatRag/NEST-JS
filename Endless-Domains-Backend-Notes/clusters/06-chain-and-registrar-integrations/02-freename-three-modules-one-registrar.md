@@ -65,3 +65,19 @@ if (!element) {
 ## What this means for anyone changing freename later
 
 The three module split is a genuinely sensible design on paper, auth concerns separated from the registration lifecycle separated from a read only availability check, but the search module's independent reimplementation of a call `FreenameApiService` already owns is exactly the seam a bug tends to hide in: fix a header, a URL, or an error handling detail in one copy and the other quietly keeps the old behavior. Anyone asked to touch how Freename availability checks work should check both `domain/services/freename-api.service.ts` and `search/freename-integration.service.ts` before assuming a change in one is enough.
+
+## Update from the late October 2026 uat pull
+
+The `search` sub folder gained a second file, `src/components/freename/search/freename-stream.service.ts` (commit `107ebfcf`, 5 October 2026), used only by the new streaming suggestion endpoint described in [../04-domain-core-product/02-domain-search-and-availability.md](../04-domain-core-product/02-domain-search-and-availability.md). Its class comment calls it a clone of the suggestion logic in `FreenameIntegrationService`, with three differences: a longer per call timeout, one token fetch up front instead of one per TLD inside the parallel calls, and an unknown zone result no longer treated as "registered".
+
+```ts
+// src/components/freename/search/freename-stream.service.ts (line 14)
+export const FREENAME_STREAM_TIMEOUT_MS = Math.min(20000, EXTENDED_HTTP_TIMEOUT_MS);
+...
+// its zone check returns true, false, or null when the check itself failed
+const isAvailable = element.availabilityStatus === 'AVAILABLE' && zoneAvailable !== false;
+```
+
+That last line is the meaningful fix. In the original service, `checkAvailability` returns `false` from its `catch`, so a Freename timeout made a free name look taken. The clone returns `null` for "unknown" and only hides a name when the zone check positively says it is unavailable.
+
+This makes the warning at the end of this note worse, not better: there are now three places that call `CHECK_ZONE_AVAILABLITY` (`FreenameApiService`, `FreenameIntegrationService`, `FreenameStreamService`), and two copies of the eight TLD suggestion list. Also, the clone's comment says the original "is left untouched on purpose", but commit `36d4f5ed` (7 October) then did touch it: `FreenameIntegrationService` now imports `FREENAME_STREAM_TIMEOUT_MS` and passes `timeout: 20000` to both its search call and its zone check (lines 104 and 168), instead of the shared 8 second default. So the plain `POST domain/search/suggestion` can now wait up to about 20 seconds on Freename, while its `catch { return false; }` behaviour is unchanged.

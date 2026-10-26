@@ -28,7 +28,7 @@ Covered in [02-freename-three-modules-one-registrar.md](02-freename-three-module
 
 ## A live RPC URL with a project id hardcoded in source
 
-Covered in [05-not-actually-integrations.md](05-not-actually-integrations.md). `recentdomains/recent-domain.service.ts` constructs its BNB Chain provider with a literal Infura URL, complete with what reads as a real project id, `https://bsc-mainnet.infura.io/v3/b1d4662319b343259d5e71620840485a`, instead of reading `BNB_URL` from config the way it does for every other chain in the same constructor. Whether or not that specific id is still active, committing any RPC provider key straight into source rather than through `ConfigService` is the kind of thing worth raising, since it bypasses whatever secrets rotation process the rest of the app's config values go through.
+Covered in [05-not-actually-integrations.md](05-not-actually-integrations.md). `recentdomains/recent-domain.service.ts` constructs its BNB Chain provider with a literal Infura URL, complete with what reads as a real project id, `https://bsc-mainnet.infura.io/v3/<32 character project id>`, instead of reading `BNB_URL` from config the way it does for every other chain in the same constructor. Whether or not that specific id is still active, committing any RPC provider key straight into source rather than through `ConfigService` is the kind of thing worth raising, since it bypasses whatever secrets rotation process the rest of the app's config values go through.
 
 ## A naming trap between two similarly named folders
 
@@ -69,3 +69,27 @@ Still open, new in commit `546e26e9`. `alchmey/bnb-alchmey/bnb-alchmey.serveice.
 ### Undeclared v5 helper packages
 
 Still open. `@ethersproject/bignumber` (imported at `alchmey/arbAlchmey/arb-alchmey.servers.ts` line 11) and `@ethersproject/bytes` (imported at `alchmey/fetch-expiry/fetch-expiry.service.ts` line 11 and `ud-integration/ud-integration.service.ts` line 27) are not in `package.json`. They used to arrive with `ethers@5`, and since the upgrade they only arrive because `alchemy-sdk` depends on them. The codebase wide picture is in [../12-marketplace-v2/12-ethers-v6-migration-and-the-new-test-suite.md](../12-marketplace-v2/12-ethers-v6-migration-and-the-new-test-suite.md).
+
+## Update from the late October 2026 uat pull
+
+Status changes to entries above, between `dc1ba3e8` and `9fafee5f`:
+
+### Fixed: the hardcoded Infura project id
+
+Commit `107ebfcf` replaced it with a new optional secret, `BNB_INFURA_URL`, falling back to `BNB_URL`, and added `src/components/no-hardcoded-keys.spec.ts` to stop it coming back. The id is still in git history, so it should be rotated. Details in [05-not-actually-integrations.md](05-not-actually-integrations.md).
+
+### Fixed: TLS verification switched off for Arbitrum metadata
+
+Not listed above before, but worth recording: `ARBWeb3Service.getMetaData` used an `https.Agent({ rejectUnauthorized: false })`, which accepted any certificate. Removed in `107ebfcf`, see [../05-blockchain-infrastructure/08-per-chain-web3-services-and-ipfs.md](../05-blockchain-infrastructure/08-per-chain-web3-services-and-ipfs.md).
+
+### Fixed: one new websocket per ENS call
+
+`EnsWeb3Service` and `EnsIntegrationService` opened a websocket on every call and the read path never closed it. Both now reuse one client. See [04-onchain-write-and-renewal-flows.md](04-onchain-write-and-renewal-flows.md).
+
+### New: three copies of the Freename zone check
+
+`FreenameStreamService` is a deliberate clone of the suggestion logic with different failure semantics (unknown is not "taken"). The duplication warning in note 02 now covers three files. See [02-freename-three-modules-one-registrar.md](02-freename-three-modules-one-registrar.md).
+
+### Still open: Freename suggestion treats a failed zone check as "registered"
+
+`FreenameIntegrationService.checkAvailability` (around line 164) still returns `false` from its `catch`, so on the original non streaming suggestion endpoint a timeout hides a name that may be free. The streaming clone fixed this, the original did not.

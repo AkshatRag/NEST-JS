@@ -15,7 +15,11 @@ import Web3 from 'web3';
 import { AbiItem } from 'web3-utils';
 ...
 async connectWeb3(): Promise<any> {
-    return new Web3(new Web3.providers.WebsocketProvider(this.INFURA_URL));
+    // one shared client, created on first use (late October 2026 form, see the update at the end)
+    if (!this.web3Client) {
+        this.web3Client = new Web3(new Web3.providers.HttpProvider(toHttpRpcUrl(this.INFURA_URL), { timeout: 15000 }));
+    }
+    return this.web3Client;
 }
 
 async checkDomainAvailability(domainName: string): Promise<boolean> {
@@ -25,7 +29,7 @@ async checkDomainAvailability(domainName: string): Promise<boolean> {
 }
 ```
 
-`new Web3(...)` opens a connection to a node, here over a websocket, to an Infura endpoint (Infura is another node hosting provider, similar in spirit to Alchemy, covered in file 06). `new web3.eth.Contract(abi, address)` builds an object that knows how to talk to one specific deployed contract, using its ABI to figure out what functions exist. `.methods.available(domainName).call()` then does a "call," meaning it asks a node to run that function's logic and hand back the result, without ever needing a signature, because reading data costs nothing and changes nothing on chain. `arb-web3.service.ts` and `fetch-expiry.service.ts` follow the identical shape, just against a plain HTTP provider instead of a websocket one, and against different ABIs, `ARBRegistrarControllerContract.json`, `ENSBaseRegistrarContract.json`, `BNBBaseRegistrarContract.json`.
+`new Web3(...)` opens a connection to a node, here an Infura endpoint (over a websocket until October 2026, now over plain HTTPS) (Infura is another node hosting provider, similar in spirit to Alchemy, covered in file 06). `new web3.eth.Contract(abi, address)` builds an object that knows how to talk to one specific deployed contract, using its ABI to figure out what functions exist. `.methods.available(domainName).call()` then does a "call," meaning it asks a node to run that function's logic and hand back the result, without ever needing a signature, because reading data costs nothing and changes nothing on chain. `arb-web3.service.ts` and `fetch-expiry.service.ts` follow the identical shape, just against a plain HTTP provider instead of a websocket one, and against different ABIs, `ARBRegistrarControllerContract.json`, `ENSBaseRegistrarContract.json`, `BNBBaseRegistrarContract.json`.
 
 Now look at `contract-deployment.service.ts`, which needs to actually build something to be signed, not just read a value:
 
@@ -79,3 +83,23 @@ In v5 the last line was `return estimate.toNumber();`. A `bigint` has no `.toNum
 A frontend developer should also know the one place where the old v5 library is still alive on purpose. `src/components/alchmey/arbAlchmey/arb-alchmey.servers.ts` line 11 still imports `BigNumber` from `@ethersproject/bignumber`, and `src/components/alchmey/fetch-expiry/fetch-expiry.service.ts` line 11 and `src/components/ud-integration/ud-integration.service.ts` line 27 still import `arrayify` from `@ethersproject/bytes`. These are the standalone v5 packages, not the `ethers` package, so the major version bump did not touch them, and the new specs `arb-alchmey.servers.spec.ts` and `keccak256-cross-agreement.spec.ts` exist precisely to prove that. The honest risk is that neither package is declared in `package.json`. Before the upgrade they were pulled in by `ethers@5` itself, and now they are only present because `alchemy-sdk` happens to depend on `@ethersproject/*` at `^5.7.0`. If `alchemy-sdk` is ever upgraded to a release that drops those dependencies, or npm stops hoisting them to the top of `node_modules`, the imports at those three lines will fail at boot with "Cannot find module". The fix is a one line addition of both packages to `dependencies`.
 
 The last behavioural difference worth carrying in your head is how a v6 `JsonRpcProvider` treats an unreachable node. When it cannot detect the network on first use, v6 logs "JsonRpcProvider failed to detect network and cannot start up; retry in 1s" and keeps retrying in the background every second, rather than failing the call quickly the way v5 tended to. The newer marketplace v2 code knows this and passes `{ staticNetwork: true }` with an explicit chain id, with the comment at `src/components/marketplacev2/order/order.service.ts` lines 154 to 159 saying exactly why. None of the older services this cluster covers do that. `deployment-verification.service.ts` line 71, `contract-deployment.service.ts` line 278, `nft-collection.service.ts` line 313, `gm-verification.service.ts` line 178 and the four providers built in `recent-domain.service.ts` lines 53 to 57 all call `new ethers.JsonRpcProvider(url)` with no network hint. The concrete failure scenario is a misconfigured or dead RPC URL in Secrets Manager: instead of a quick "Failed to fetch transaction from chain" response, the request can hang until the HTTP layer gives up, and the log fills with the retry message once a second for every provider object created. File 05 of this cluster walks through what that means for the deployment verification fallback loop specifically.
+
+## Update from the late October 2026 uat pull
+
+The `ens-web3.service.ts` excerpt near the top of this note was corrected in place, because commit `107ebfcf` ("Resolved the errors", 5 October 2026) fixed a real resource leak in exactly that line. The old `connectWeb3()` built a brand new `WebsocketProvider` on every call and never closed it. Every ENS availability check in the search path called it, so every search opened one more permanent socket to Infura until, as the new comment puts it, "the process stopped serving requests". Now each service keeps one client in a field and creates it on first use:
+
+```ts
+// src/components/web3/ens-web3/ens-web3.service.ts
+async connectWeb3(): Promise<any> {
+    if (!this.web3Client) {
+        this.web3Client = new Web3(new Web3.providers.HttpProvider(toHttpRpcUrl(this.INFURA_URL), { timeout: 15000 }));
+    }
+    return this.web3Client;
+}
+```
+
+Two ideas are worth taking away. The first is the lazy singleton: a Nest provider is already a singleton, so storing the client on `this` gives one client per process. The second is choosing the transport by what you do. A read only `.call()` needs no subscription, so a stateless `HttpProvider` is the better fit, nothing to leak and nothing to reconnect. `toHttpRpcUrl` in the new `src/@core/utils/web3-provider.util.ts` turns the existing `wss://...infura.io/ws/v3/KEY` secret into `https://...infura.io/v3/KEY`, so no new config key was needed.
+
+The same shared client pattern was applied to `ARBWeb3Service` and `BNBWeb3Service` (both already HTTP), the cron wallet balance job (switched from websocket to HTTP), and `EnsIntegrationService`. That last one keeps a `WebsocketProvider`, because it sends signed transactions and web3 v1 confirms those through block subscriptions; it uses the new `WS_PROVIDER_OPTIONS` (keepalive plus `reconnect: { auto: true, delay: 5000, maxAttempts: false }`, meaning retry forever) and closes the socket in `onModuleDestroy`. See [../06-chain-and-registrar-integrations/04-onchain-write-and-renewal-flows.md](../06-chain-and-registrar-integrations/04-onchain-write-and-renewal-flows.md).
+
+The fix came with tests that are worth reading as an example of testing a leak rather than a value. `src/test-utils/web3-tracking.mock.ts` is a fake `web3` module that records every provider created and whether it was disconnected, used through `jest.mock('web3', () => require('src/test-utils/web3-tracking.mock').createWeb3Module())`. `src/components/web3/web3-leak.regression.spec.ts` then runs 100 availability checks and 10 cron runs across all five services and asserts at most one open client per service. Smaller specs (`ens-web3.client-reuse.spec.ts`, `arb-bnb-client-reuse.spec.ts`, `ens-integration.client-reuse.spec.ts`, `cron-service.connection.spec.ts`) assert "exactly one provider across 50 calls". Commit `d3bffe1d` also added `"**/testing/**"` to the `exclude` list in `tsconfig.build.json`, so helper folders named `testing` (one exists in marketplace v2) stay out of the production build; note that `src/test-utils/` is not named `testing`, so that particular helper is still compiled into `dist`, harmlessly since nothing imports it at runtime.

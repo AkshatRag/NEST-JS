@@ -390,3 +390,23 @@ The scheduler relies on the Node clock, and Seaport relies on block time (`serva
 ## Frontend note
 
 Two practical takeaways for building the seller and buyer screens. On the seller side, present cancel as "remove from Endless Domains," not "revoke," and consider offering the on chain cancel for sellers who are relisting at a higher price, since that is exactly the case where an old signature in someone's browser tab costs the seller money. On the buyer side, never trust a status you fetched a while ago: the servable rule is "active and not past `endTime`," and since that depends on the clock, recompute it locally before enabling the buy button, then let Seaport's own `getOrderStatus` and the transaction itself have the final word.
+
+## Update from the late October 2026 uat pull
+
+Two changes touch this note.
+
+The sweep is now protected across instances (commit `6b92a1fe`). `ListingExpiryScheduler` injects the TypeORM `DataSource` and wraps the whole batch loop in `runWithAdvisoryLock`, from the new `poller/lock/advisory-lock.util.ts`:
+
+```ts
+// src/components/marketplacev2/order/listing-expiry.scheduler.ts
+const outcome = await runWithAdvisoryLock(this.dataSource, LISTING_EXPIRY_SWEEP_LOCK, async () => {
+    // ... the same do/while batch loop as before ...
+});
+if (!outcome.acquired) {
+    this.customLoggerService.debug('listing expiry sweep skipped - another instance holds the sweep lock');
+}
+```
+
+`LISTING_EXPIRY_SWEEP_LOCK` is the string `'marketplacev2.listing-expiry.sweep'`, and the helper runs `SELECT pg_try_advisory_xact_lock(hashtext($1))` inside a transaction on a dedicated query runner, returning `{ acquired: false }` immediately if another process holds it. It is a transaction level lock, so it is released by commit, rollback, or the connection dropping. The earlier paragraph saying "running more than one instance is safe by construction" was already true for correctness; the lock now also stops two instances doing the same work and logging it twice. One side effect worth knowing: the lock's transaction stays open (idle) on its own pooled connection for the whole sweep, while the sweep's real writes use other connections.
+
+Expiry and cancel now send emails (commit `72013ea6` and later). After `expireIfStale` commits a real `active` to `expired` change, it fires `notifySellerListingEnded` with reason `EXPIRED` and `notifyWatchersExpired`, both `void`ed with `.catch(() => undefined)` so an email failure can never undo the expiry. `cancel()` now tracks `cancelledNow` and calls `notifyListingEnded` with reason `CANCELLED` only when this call really cancelled the order, so the idempotent "already cancelled" path stays silent. The email service itself belongs to the notification notes, not this cluster. Nothing else in the cancel or expiry logic changed, so the bugs listed above (soft cancel still fillable on Seaport, caller's `userId` used for history, sweep time as `occurredAt`) are all still present at `9fafee5f`.

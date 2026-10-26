@@ -2,7 +2,7 @@
 
 ## Why "who owns this domain" needs its own service
 
-A `.og` domain is an NFT. NFTs get sold. `builder-profile` is built entirely on top of `tbl_user.primaryDomainId`, a plain column that only changes when a user explicitly re-points it, so it is a manually-set pointer, not proof of anything happening right now. Nothing stops a user from selling their domain on a marketplace elsewhere in this same codebase without ever touching that pointer. If nothing checked for that, a sold domain's old profile page would keep resolving publicly under the previous owner's content indefinitely, and the previous owner could keep editing a profile bound to a domain that now belongs to someone else entirely.
+A domain is an NFT (only `.og` domains were allowed here until October 2026, any TLD since). NFTs get sold. `builder-profile` is built entirely on top of `tbl_user.primaryDomainId`, a plain column that only changes when a user explicitly re-points it, so it is a manually-set pointer, not proof of anything happening right now. Nothing stops a user from selling their domain on a marketplace elsewhere in this same codebase without ever touching that pointer. If nothing checked for that, a sold domain's old profile page would keep resolving publicly under the previous owner's content indefinitely, and the previous owner could keep editing a profile bound to a domain that now belongs to someone else entirely.
 
 `BuilderProfileOwnershipService` exists specifically to close that gap:
 
@@ -20,7 +20,7 @@ export class BuilderProfileOwnershipService {
             return cached.owned;
         }
 
-        const domain = await this.domainBcRepo.findByTokenIdAndUserId(primaryDomainId, userId);
+        const domain = await this.domainBcRepo.findByDomainKeyAndUserId(primaryDomainId, userId);
         const owned = !!domain;
         this.ownershipCache.set(primaryDomainId, { owned, checkedAt: Date.now() });
         return owned;
@@ -83,7 +83,11 @@ private async resolvePublishedProfileOrThrow(domainName: string, callerUserId: s
     const domain = await this.domainBcRepo.findByDomainName(domainName);
     if (!domain) throw new NotFoundException('Builder profile not found.');
 
-    const profile = await this.builderProfileRepo.findByPrimaryDomainId(domain.token_id);
+    // was findByPrimaryDomainId(domain.token_id) before October 2026
+    const domainKey = domain.domain_key || computeDomainKey(domain.domainName);
+    if (!domainKey) throw new NotFoundException('Builder profile not found.');
+
+    const profile = await this.builderProfileRepo.findByPrimaryDomainId(domainKey);
     if (!profile) throw new NotFoundException('Builder profile not found.');
 
     const isOwner = callerUserId === profile.userId;
@@ -118,7 +122,7 @@ Worth noticing as a frontend developer specifically: this means a "profile not f
 
 ## The admin side, a separate controller entirely
 
-`AdminBuilderProfileController` lives in the same file as the public controller but is a fully separate `@Controller('admin/builder-profiles')`, gated by `AccessTokenGuard` plus `SuperAdminAccessGuard` on every route, not the `.og`-domain-ownership guard the public controller uses. This is a straightforward internal tooling surface: list all profiles with filters, get stats, view one profile's full detail, and archive or restore a profile.
+`AdminBuilderProfileController` lives in the same file as the public controller but is a fully separate `@Controller('admin/builder-profiles')`, gated by `AccessTokenGuard` plus `SuperAdminAccessGuard` on every route, not the domain-ownership guard (`DomainHolderGuard`, formerly `OgDomainGuard`) the public controller uses. This is a straightforward internal tooling surface: list all profiles with filters, get stats, view one profile's full detail, and archive or restore a profile.
 
 ```ts
 // src/components/builder-profile/repositories/builder-profile.repository.ts
@@ -132,7 +136,7 @@ async findAllForAdmin(pagination, filters: AdminBuilderProfileFilters = {}) {
                     .where('LOWER(profile.username) LIKE LOWER(:search)', { search: `%${s}%` })
                     .orWhere('LOWER(profile.bio) LIKE LOWER(:search)', { search: `%${s}%` })
                     .orWhere(`profile."userId"::text IN (SELECT u.id::text FROM tbl_user u WHERE LOWER(u.email) LIKE LOWER(:emailSearch))`, { emailSearch: `%${s}%` })
-                    .orWhere(`profile."primaryDomainId" IN (SELECT d.token_id FROM tbl_domain_detail_bc d WHERE LOWER(d."domainName") LIKE LOWER(:domainSearch))`, { domainSearch: `%${s}%` });
+                    .orWhere(`profile."primaryDomainId" IN (SELECT d.domain_key FROM tbl_domain_detail_bc d WHERE d."isDeleted" = false AND LOWER(d."domainName") LIKE LOWER(:domainSearch))`, { domainSearch: `%${s}%` });
             })
         );
     }
@@ -154,3 +158,13 @@ async restoreById(id: string): Promise<void> {
 ```
 
 and every admin listing query explicitly filters `WHERE profile.isDeleted = false` so an archived profile simply stops showing up, its row and its projects and socials all stay in the database untouched, ready to be restored by flipping the same flag back.
+
+## Update from the late October 2026 uat pull
+
+This section covers `dc1ba3e8` to `9fafee5f` (22 October 2026), mainly commit `764cf04e`. The excerpts above have been corrected in place. The staleness gate's logic, the 60 second cache, the 409 on owner writes and the uniform 404 on public reads are all unchanged. What changed is the identity the gate compares, because `primaryDomainId` is now a domain key (namehash of the full name, decimal string) instead of a token id; the reason is in [the reputation note's update section](../08-affiliate-and-loyalty/05-reputation-scoring-system.md).
+
+`BuilderProfileOwnershipService.isCurrentlyOwned` now calls `findByDomainKeyAndUserId` instead of `findByTokenIdAndUserId`. `resolvePublishedProfileOrThrow` still finds the domain row by name with `findByDomainName`, but then looks up the profile by that row's `domain_key`, computing it from the name with `computeDomainKey` if the row was synced before the key column existed, and returning the usual 404 if no key can be produced (a name with no dot, or one starting with `undefined.`). The code comment explains why it no longer uses `token_id`: "token ids are shared by alice.eth, alice.bnb and alice.arb", so a token id lookup could resolve `alice.bnb`'s URL to `alice.eth`'s profile. New tests cover this ("does not mix up two names that share one token id", "computes the key from the name when the row has none yet").
+
+On the admin side, both places that joined to `tbl_domain_detail_bc` moved from `token_id` to `domain_key` and now skip soft deleted domain rows: the search subquery in `findAllForAdmin` (excerpt above, corrected) and the raw SQL in the enrichment helper, which is now `SELECT domain_key, "domainName" FROM tbl_domain_detail_bc WHERE domain_key = ANY($1::text[]) AND "isDeleted" = false`.
+
+One gap to know about: unlike `ReputationService`, which has a `findOrFillDomainKey` helper that heals a row whose `domain_key` is still `null`, the ownership service and `createProfile` look up by key only. For a user whose domain row has not been keyed yet (the backfill script `src/scripts/backfill-domain-keys.ts` has not reached it), the ownership check returns "not owned", so owner writes get the 409 and strangers get a 404 until the key is filled in. Setting the primary domain again through the reputation endpoint fills it.

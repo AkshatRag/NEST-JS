@@ -63,4 +63,20 @@ Sixth, the actual stack on `uat` is NestJS 10, TypeORM 0.3 and ethers 6. The pro
 
 Every existing note that was edited ends with a section titled "Update from the October 2026 uat pull" describing exactly what changed, so you can jump straight to it. Root files 01 through 09 were all updated in the same way, and 02 also corrects an older mistake about rate limiting.
 
-To update this folder again after a future pull, start from `dc1ba3e8`. Run `git log dc1ba3e8..uat` and `git diff --stat dc1ba3e8 uat` in the real codebase to see what changed, then go through the notes that mention each changed file.
+### Second update, 26 October 2026
+
+The notes were brought forward again, from `dc1ba3e8` to `uat` merge commit `9fafee5f` (pull request #993, 22 October 2026): forty two commits, 234 changed files, roughly 12,500 added lines, 74 of the changed files being specs. The repository now has 193 spec files and roughly 1,700 test cases. As before, the codebase was only read.
+
+What changed in this folder:
+
+1. **Three new notes in cluster 12**: [13, the history API](clusters/12-marketplace-v2/13-the-history-api.md), [14, marketplace v2 email notifications](clusters/12-marketplace-v2/14-marketplace-v2-email-notifications.md) and [15, the marketplace v2 admin APIs](clusters/12-marketplace-v2/15-marketplace-v2-admin-apis.md).
+2. **One new note in cluster 04**: [09, domain keys](clusters/04-domain-core-product/09-domain-keys-namehash-identity.md), the namehash based `domain_key` that now identifies a domain because alice.eth, alice.bnb and alice.arb can share a token id.
+3. **`CronModule` is back on** (commit `107ebfcf`), which reverses the third point of the first update above. The cron note in cluster 10 and root files 02 and 07 are corrected.
+4. **Any domain now counts for reputation, GM check in and perks.** The .og only guard became `DomainHolderGuard`. Clusters 02 and 08 are corrected.
+5. **New admin roles and guards** (`SuperAdminOnlyGuard`, and a marketing role through `MarketplaceInsightsGuard`), and new secret keys (`BNB_INFURA_URL`, `MARKET_DATA_ALLOW_LOCAL`), covered in root files 02 and 03.
+6. **Database**: a seventh v2 table for poller anomalies, a `domain_key` column, many new indexes and the first committed v2 migration, plus a worry that the deploy script may delete that migration before it runs. See root file 04.
+7. **New findings** are collected at the end of [07](07-security-and-quality-findings-index.md).
+
+Every note edited in this round ends with a section titled "Update from the late October 2026 uat pull".
+
+To update this folder again after a future pull, start from `9fafee5f`. Run `git log 9fafee5f..uat` and `git diff --stat 9fafee5f uat` in the real codebase to see what changed, then go through the notes that mention each changed file.

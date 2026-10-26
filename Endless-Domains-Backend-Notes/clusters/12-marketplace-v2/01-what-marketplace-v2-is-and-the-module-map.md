@@ -148,6 +148,8 @@ The global prefix set in `main.ts` is `api/v1`, so every path below is really `/
 | GET | `/marketplacev2/orders/:orderHash` | none | |
 | GET | `/marketplacev2/poller/_health` | `AccessTokenGuard`, `AdminTokenGuard` | diagnostic |
 | GET | `/marketplacev2/poller/health` | `AccessTokenGuard` | the "real" poller status view |
+| GET | `/marketplacev2/poller/liveness` | none | added October 2026, `{ healthy, state }` with 200 or 503, raw body, cached 10 s |
+| GET | `/marketplacev2/history/get-all` | `AccessTokenGuard`, `RequireVerifiedWalletGuard` | added October 2026, see [13](13-the-history-api.md) |
 | GET | `/marketplacev2/market-data/_health` | `AccessTokenGuard`, `AdminTokenGuard` | diagnostic |
 | GET | `/market/stats` | none | B09, returns a raw DTO, not the `Response` wrapper |
 | GET | `/market/series` | none | same |
@@ -586,3 +588,15 @@ The surprise is in the same first commit that introduced v2. `836d5f89` changed 
 ## A frontend developer's takeaway
 
 If you build the v2 UI, the mental model is: listing is a signature, buying is a transaction from the buyer's own wallet against Seaport, and the backend is a validator, an order book and an indexer. Your app will need the chain constants the backend uses (chain id `137`, the Seaport, USDT and domain NFT addresses, and `feeBps`), and the safest place to get them is the same secret driven config, which is exactly what `GET /marketplacev2/orders/_health/chain-config` exposes today, although because that route is now admin only you will want a proper public config endpoint, or a build time constant, for the real app. Before any action that touches a wallet (creating, cancelling, viewing "mine" lists) you also need the session to carry a verified wallet, which is the whole subject of [the next note](02-wallet-verification-and-the-verified-wallet-guard.md).
+
+## Update from the late October 2026 uat pull
+
+This pull runs from `dc1ba3e8` to `9fafee5f` (pull request #993, 22 October 2026). For the module map it changed four things.
+
+A fifth feature module, `HistoryModule` (`src/components/marketplacev2/history/`, commit `bd232ac6`), is now in both the `imports` and `exports` of `Marketplacev2Module`. It owns one route, `GET /api/v1/marketplacev2/history/get-all`, explained in [13](13-the-history-api.md). The route table above now lists it, together with the new unauthenticated `GET /api/v1/marketplacev2/poller/liveness` from commit `6b92a1fe`. A new `notification/` folder is imported by `OrderModule` and `PollerModule` for marketplace emails; that folder, and the new admin `marketplacev2-management` module, are covered elsewhere in these notes, not in this cluster.
+
+There is now a seventh table, `tbl_marketplacev2_poller_anomaly` (`poller/entity/poller-anomaly.entity.ts`), described in the update section of [08](08-the-onchain-event-poller-architecture.md). Existing tables gained columns or indexes: `tbl_marketplacev2_poller_cursor.lastProcessedBlockHash`, a new `REACTIVATED` value in the listing history event enum, a new `counter_incremented` value in the order invalid reason enum, and "Sprint 14" indexes on orders (`createdAt`, `(tokenContract, tokenId)`, `filledBy`), watchlist (`createdAt`), listing status (`updatedAt`) and listing history (`occurredAt`), added in commit `e04edd3c` for admin screens.
+
+The "no hand written migration" statement above is no longer entirely true. `src/migration/1792200000000-ListingHistoryUniqueWithTxHash.ts` is the first migration file committed for marketplace v2 (commit `e04edd3c`), replacing the listing history unique constraint, see [07](07-watchlist-listing-status-history-and-transactions.md). Be aware that `run/deploy.sh` still starts with `rm -r src/migration`, so as far as the committed deploy script shows, this file is deleted before `migration:run` and would only take effect if run by hand. The entity comment also names a different migration number (`1792700000000`) than the file on disk, and two transaction indexes point at a SQL script (`docs/MPV2_ADMIN/sql/sprint14-expression-indexes.js`) that is not in the repository. How these were actually applied on UAT cannot be told from the code.
+
+One new configuration key: `MARKET_DATA_ALLOW_LOCAL` in the AWS secret, see [10](10-opensea-market-data-pipeline.md). No new background loops were added, but the existing poller tick and expiry sweep now take Postgres advisory locks, see [05](05-cancel-expiry-and-the-listing-expiry-scheduler.md) and [08](08-the-onchain-event-poller-architecture.md).

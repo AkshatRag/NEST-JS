@@ -32,7 +32,7 @@ export class User extends BaseEntity {
 
 `password` and `currentHashedRefreshToken` both carry `@Exclude()` from `class-transformer`. That decorator is what keeps a hashed password or refresh token from ever accidentally serializing into an API response, it's a safety net sitting underneath the DTO layer, not a substitute for it, since this service in practice never returns a raw `User` entity to a controller anyway (see below).
 
-The rest of the columns tell you what kind of account this can be and where it came from: `isRegisteredWithGoogle`, `isRegisteredWithWallet`, `isMainSiteUser`, `isMarketplceUser` (the typo is in the real column name), `isAffiliateUser`, `isWaitlistUser`, `role` (a plain string, `'user'` or `'affiliate'`, not an enum at the database level). `isEmailVerified`, `isPhoneNumberVerified`, `isTwoFactorAuthenticationEnabled`, and `twoFactorAuthenticationSecret` track verification and 2FA state. `isBlocked` and `isDeleted` are two separate kill switches, an admin block versus an account deletion, that a frontend has to treat differently since one is (presumably) reversible and the other reflects account closure. `primaryDomainId` is a `unique` pointer to the one `.og` domain a user has designated as their "main" one, and it's the load-bearing field for the entire `builder-profile` feature covered later in this cluster. `aiQueryCount` and `aiSubscriptionStatus` gate usage of an AI feature elsewhere in the app. `isFoundingMember` and `foundingMemberAwardedAt` and `lastActiveAt` are newer-looking columns tied into the reputation and GM streak system referenced from `builder-profile`.
+The rest of the columns tell you what kind of account this can be and where it came from: `isRegisteredWithGoogle`, `isRegisteredWithWallet`, `isMainSiteUser`, `isMarketplceUser` (the typo is in the real column name), `isAffiliateUser`, `isWaitlistUser`, `role` (a plain string, `'user'` or `'affiliate'`, not an enum at the database level). `isEmailVerified`, `isPhoneNumberVerified`, `isTwoFactorAuthenticationEnabled`, and `twoFactorAuthenticationSecret` track verification and 2FA state. `isBlocked` and `isDeleted` are two separate kill switches, an admin block versus an account deletion, that a frontend has to treat differently since one is (presumably) reversible and the other reflects account closure. `primaryDomainId` is a `unique` pointer to the one domain a user has designated as their "main" one (any TLD, stored as a decimal namehash domain key since October 2026, it was a `.og` token id before, see the update at the end), and it's the load-bearing field for the entire `builder-profile` feature covered later in this cluster. `aiQueryCount` and `aiSubscriptionStatus` gate usage of an AI feature elsewhere in the app. `isFoundingMember` and `foundingMemberAwardedAt` and `lastActiveAt` are newer-looking columns tied into the reputation and GM streak system referenced from `builder-profile`.
 
 ## The relations tie this entity to almost every other cluster
 
@@ -159,3 +159,22 @@ async create(userDto: CreateUserDto): Promise<ReturnUserDto> {
 ```
 
 Both a plain email signup and a Google signup (`createWithGoogle`) immediately create an empty placeholder wallet row alongside the user, network `'evm_network'`, address `null`. That detail only makes sense once you've read the `wallet-address` note next, it's the reason every user, even one who has never touched a crypto wallet, already has a row in `tbl_wallet_address` the moment their account exists.
+
+## Update from the late October 2026 uat pull
+
+`primaryDomainId` on `User` is still a nullable unique string column, but what it holds changed in commit `764cf04e`. It used to be the token id of a `.og` domain; it is now a domain key, the decimal namehash of any domain the user holds, and the `.og` restriction is gone. The column description above was corrected in place. Because Unstoppable Domains token ids are already that namehash, every existing `.og` value stayed valid without a data migration. See [../04-domain-core-product/09-domain-keys-namehash-identity.md](../04-domain-core-product/09-domain-keys-namehash-identity.md).
+
+`UserRepo.clearStalePrimaryDomain` in `src/components/user/user.repo.ts` (line 188) changed to match. It still sets `primaryDomainId = NULL` on any other user who holds the same value, but now uses `.returning(['id'])` and logs one line per cleared user:
+
+```ts
+const result = await this.userRepository
+    .createQueryBuilder()
+    .update(User)
+    .set({ primaryDomainId: null })
+    .where('"primaryDomainId" = :primaryDomainId', { primaryDomainId })
+    .andWhere('id != :excludingUserId', { excludingUserId })
+    .returning(['id'])
+    .execute();
+```
+
+The new comment explains the reasoning: since a domain key is one per name, another user holding the same key means the name changed hands and the previous owner has not synced yet; the caller has already proved the new owner holds it, and the column is unique, so the old value has to go. `RETURNING` is a Postgres feature that hands back the rows an `UPDATE` touched in the same round trip, which is how the log line can name each cleared user. The only caller is the reputation service's set primary domain flow (cluster 08).

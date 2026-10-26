@@ -443,7 +443,7 @@ export const DOMAIN_CATEGORY_FILTERS = ['all', 'short', 'numeric', 'dictionary',
 export type SqlDomainCategory = Extract<DomainCategory, 'all' | 'short' | 'numeric' | 'premium'>;
 export type AppDomainCategory = Extract<DomainCategory, 'dictionary' | 'brandable'>;
 
-export const PREMIUM_TLDS: string[] = [];
+export const PREMIUM_TLDS: string[] = ['eth', 'crypto', 'x', 'nft', 'wallet', 'dao', 'sol']; // was [] at dc1ba3e8
 
 export function extractLabel(domainName: string, tld: string): string {
     const suffix = `.${tld}`;
@@ -455,7 +455,7 @@ export function extractLabelSql(alias: string): string {
 }
 
 export function isShortLabel(label: string): boolean {
-    return label.length === 2 || label.length === 3;
+    return label.length >= 1 && label.length <= 3; // was 2 or 3 only at dc1ba3e8
 }
 
 export function isNumericLabel(label: string): boolean {
@@ -472,9 +472,9 @@ The rules, stated plainly:
 | Category | Rule | Where evaluated | Notes |
 |---|---|---|---|
 | `all` | no filter | SQL (returns `null` predicate) | |
-| `short` | label length is exactly 2 or 3 | SQL `LENGTH(label) IN (2, 3)` and JS | single character labels are not short |
+| `short` | label length is 1, 2 or 3 | SQL `LENGTH(label) IN (1, 2, 3)` and JS | single character labels became short in October 2026; at `dc1ba3e8` only 2 and 3 counted |
 | `numeric` | label contains at least one digit anywhere | SQL `label ~ '[0-9]'` and JS `/[0-9]/` | so `crypto1` is numeric, not just `123` |
-| `premium` | TLD is in `PREMIUM_TLDS` | SQL `LOWER(tld) = ANY(ARRAY[...]::text[])` | list is empty today, so always zero |
+| `premium` | TLD is in `PREMIUM_TLDS` | SQL `LOWER(tld) = ANY(ARRAY[...]::text[])` | seven TLDs since October 2026 (`eth`, `crypto`, `x`, `nft`, `wallet`, `dao`, `sol`); the list was empty at `dc1ba3e8` |
 | `dictionary` | label is exactly an English word, case insensitive | JS only | exact match, `flowerpot` is not `flower` |
 | `brandable` | none of short, numeric, dictionary, premium | JS only | the catch all |
 
@@ -492,7 +492,7 @@ case 'premium': {
 }
 ```
 
-This is the only place in the browse path where values are interpolated into SQL text instead of bound as parameters. It is safe today because `PREMIUM_TLDS` is a hardcoded constant, not user input, and single quotes are doubled anyway. With an empty list it produces `ANY(ARRAY[]::text[])`, which is always false, so the premium tab shows zero rather than erroring, which is exactly what the spec asserts. If anyone ever sources `PREMIUM_TLDS` from an admin setting or a database row, this should be switched to a bound array parameter.
+This is the only place in the browse path where values are interpolated into SQL text instead of bound as parameters. It is safe today because `PREMIUM_TLDS` is a hardcoded constant, not user input, and single quotes are doubled anyway. At `dc1ba3e8` the list was empty, which produced `ANY(ARRAY[]::text[])`, always false, so the premium tab showed zero. Since the October 2026 pull it holds seven TLDs and the clause is `LOWER(o."tld") = ANY(ARRAY['eth', 'crypto', 'x', 'nft', 'wallet', 'dao', 'sol']::text[])`. (Corrected for the late October 2026 pull; see the update section at the end of this note.) If anyone ever sources `PREMIUM_TLDS` from an admin setting or a database row, this should be switched to a bound array parameter.
 
 ### The dictionary and the `an-array-of-english-words` dependency
 
@@ -911,3 +911,19 @@ Putting `filters` inside the `queryKey` is what enforces "new filters, new list"
 ## Frontend note
 
 If you have ever built a product listing page with "Load more", you have consumed a cursor without thinking about it; this file is what that looks like from the other side. The lessons worth carrying forward are that the cursor's `WHERE` must mirror the `ORDER BY` exactly, that a unique tie breaker is what makes the ordering safe to page through, that "fetch one extra row" replaces a `COUNT(*)`, and that a cursor is only valid for the exact filters and sort that produced it, so the client must reset whenever those change. The parts of this code that are weakest are the parts where that last rule is not enforced by the server, a good reminder that an "opaque" token is only as safe as the validation done when it comes back.
+
+## Update from the late October 2026 uat pull
+
+Only the category rules changed in this note's area, in commits `60112da8` (12 October) and `ae619784` (19 October), both in `src/components/marketplacev2/order/util/domain-category.util.ts`.
+
+```ts
+export const PREMIUM_TLDS: string[] = ['eth', 'crypto', 'x', 'nft', 'wallet', 'dao', 'sol'];
+
+export function isShortLabel(label: string): boolean {
+    return label.length >= 1 && label.length <= 3;
+}
+```
+
+The premium list is the "flagship extensions of the deepest-liquidity protocols", per its new comment: ENS (`eth`), Unstoppable Domains (`crypto`, `x`, `nft`, `wallet`, `dao`) and Solana Name Service (`sol`). So the premium tab now returns real rows, and because brandable means "none of the other categories", a name like `zibbexqor.eth` is now premium and no longer brandable (the spec asserts exactly that). Short now includes single character labels, so the SQL is `LENGTH(label) IN (1, 2, 3)`. The tables and the premium paragraph above have been corrected in place. The interpolation warning in the risks list still applies: the list is still a hardcoded constant baked into SQL text, so it stays safe only while it is not made configurable.
+
+The spec `domain-category.util.spec.ts` was updated accordingly: `isShortLabel('a')` is now true, `isPremiumTld` is tested for all seven TLDs, case insensitively, and as false for `bnb`, and `buildSqlCategoryWhere('premium', 'o')` must equal the seven item `ANY(ARRAY[...])` clause. Browse, the stats strip and the "my" endpoints did not otherwise change. A merged buy, sold, listing and delist history read now exists separately, see [13](13-the-history-api.md).

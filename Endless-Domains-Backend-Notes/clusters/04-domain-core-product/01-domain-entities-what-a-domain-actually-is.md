@@ -143,3 +143,24 @@ async findByTokenId(tokenId: string, registryAddress: string): Promise<DomainDet
 The new doc comment on the interface at `src/components/domain/domain-detail/interface/domain-detail-bc.repo.interface.ts` line 39 states the reason precisely: "without it, a tokenId that collides across two different collections/chains can match the wrong row." Remember from the entity section above that a token id is only unique inside its own collection contract. Token id `42` on the ENS base registrar and token id `42` on a UD contract are two completely unrelated domains, so a lookup by `token_id` alone could hand back the wrong domain, and on a table holding every chain at once that is not hypothetical. Scoping by `registryAddress` (the collection contract address) fixes that, `LOWER(...)` on both sides makes the match immune to EIP 55 checksum casing (the same address can be stored as `0xAbC...` or `0xabc...`), and the `isDeleted = false` clause stops a soft deleted row from being returned, which the old `findOne` did not filter either.
 
 The only caller is the new marketplace v2 order validation at `src/components/marketplacev2/order/order.service.ts` line 370, which passes `this.chainConfig.domainNftAddress`, so this is really infrastructure for [../12-marketplace-v2/03-seaport-primer-and-the-order-entity.md](../12-marketplace-v2/03-seaport-primer-and-the-order-entity.md). Two honest caveats. First, wrapping the column in `LOWER(...)` means Postgres cannot use a plain index on `"registryAddress"`, and the existing indexes on this table are on `domainName`, `userId` and `domainProvider` only, so this lookup is a scan filtered by `token_id`; fine at today's size, worth an expression index (`CREATE INDEX ... ON tbl_domain_detail_bc (token_id, LOWER("registryAddress"))`) if the table grows. Second, the unique constraint on this table is across `domainName`, `token_id` and `userId`, so the same token can legitimately appear in two rows for two different users if a previous owner's row has not yet been cleaned up by their next refresh. `getOne()` with no `ORDER BY` then returns whichever row Postgres finds first, which could be the stale previous owner. Callers that care about the current owner should check ownership on chain rather than trust this row, and the v2 order service does exactly that: it reads `ownerOf(tokenId)` from the contract first (line 357) and uses this row only to confirm the domain name (line 371), which a stale row would still get right.
+
+## Update from the late October 2026 uat pull
+
+Commit `764cf04e` (8 October 2026) added a `domain_key` column to `DomainDetailBCEntity`, and the update above about `token_id` not being an identity is exactly why. The entity now reads, in the relevant lines:
+
+```ts
+// src/components/domain/domain-detail/entity/domain-detail_bc.entity.ts
+@Index('idx_domain_detail_bc_domain_key', ['domain_key'])
+@Index('idx_domain_detail_bc_user_id_domain_key', ['userId', 'domain_key'])
+export class DomainDetailBCEntity extends BaseEntity {
+    ...
+    // EIP 137 namehash of the full normalised name, as a decimal string (see computeDomainKey).
+    // Unlike token_id it is unique per name across providers. Written by the repository bulk
+    // methods, null only when the name cannot be normalised.
+    @Column({ nullable: true })
+    domain_key: string;
+```
+
+`DomainTenureEntity` gained the same nullable column and an `idx_domain_tenure_domain_key` index. The unique constraint described above (`domainName`, `token_id`, `userId`) is unchanged, and `domain_key` is deliberately not unique. ENS, `.bnb` and `.arb` derive a token id from the label only, so `alice.eth` and `alice.bnb` share a `token_id`, but their keys differ because the TLD is part of the hash. The full story, including the backfill and verification scripts, is in [09-domain-keys-namehash-identity.md](09-domain-keys-namehash-identity.md).
+
+One correction to the last paragraph of the original note: the sentence about "upserting rather than duplicating rows" on refresh was already corrected in note 06 (the refresh is a delete then insert), and every insert now also stamps `domain_key` on its way in.

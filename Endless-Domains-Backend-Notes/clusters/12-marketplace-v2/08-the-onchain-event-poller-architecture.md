@@ -313,7 +313,7 @@ export class PollerCursorEntity {
 | `lastProcessedBlock` | `bigint`, string in JS | The highest block whose logs have been fully applied. The next tick starts at this plus one | Seed (start block minus one), then `advanceCursor` after every successful range |
 | `updatedAt` | `timestamp` (no time zone) | When the cursor last moved. Seeded with the database's `NOW()`, later written with the application's `new Date()` | Same two places |
 
-Notice what is not there. It does not extend the shared `BaseEntity`, so there is no UUID, no `isDeleted`, no `createdDateTime`. There is no `chainId` column, so a second chain means a schema change. There is no block hash, so there is nothing to detect a re org with. There is no owner or lease column, so there is nothing that identifies which process last advanced it, and nothing that could stop a second process from advancing it too. And `lastProcessedBlock` is written with an unconditional `UPDATE ... WHERE id = 1`, not a compare and swap on the previous value.
+Since the October 2026 pull there is a fourth column, `lastProcessedBlockHash` (`varchar(66)`, nullable), written on every advance and used as a re org tripwire; the paragraph below describes the table as it was at `dc1ba3e8`. Notice what is not there. It does not extend the shared `BaseEntity`, so there is no UUID, no `isDeleted`, no `createdDateTime`. There is no `chainId` column, so a second chain means a schema change. There is no block hash, so there is nothing to detect a re org with. There is no owner or lease column, so there is nothing that identifies which process last advanced it, and nothing that could stop a second process from advancing it too. And `lastProcessedBlock` is written with an unconditional `UPDATE ... WHERE id = 1`, not a compare and swap on the previous value.
 
 The `bigint` with a pass through transformer is a consistency choice shared with `OrderEntity`. Postgres `bigint` arrives from `node-postgres` as a string, and the transformer keeps it a string. The tick loop converts it with `Number(row.lastProcessedBlock)`, which is safe since Polygon block numbers are around 10^8, far below `Number.MAX_SAFE_INTEGER`.
 
@@ -749,6 +749,8 @@ There is also a latent boot race. `CustomLoggerService`'s constructor calls `ini
 
 ## The multiple process problem, honestly
 
+> Late October 2026: the cursor race described in this section is now addressed in code. Every tick runs inside a Postgres transaction level advisory lock (`pg_try_advisory_xact_lock(hashtext('marketplacev2.poller.tick'))`), so a second instance skips the tick instead of racing the cursor. See the update section at the end. The analysis below is kept because it explains why the lock was needed.
+
 The design statement is "single instance only", and it is enforced by configuration, not by code. Here are the ways two pollers can end up running against the same database on this branch.
 
 | Scenario | Where it comes from | What happens |
@@ -765,6 +767,8 @@ What actually goes wrong when two pollers overlap? Correctness of the order stat
 The fix is cheap and well known. Either make `advanceCursor` a compare and swap (`UPDATE ... SET "lastProcessedBlock" = :to WHERE id = 1 AND "lastProcessedBlock" = :from`, and abandon the tick if zero rows were affected), or take a Postgres advisory lock (`pg_try_advisory_lock`) at the start of each tick and skip the tick if another process holds it. Either would make the "single instance" rule self enforcing instead of a matter of configuration discipline.
 
 ## Re orgs, finality, and what five blocks buys
+
+> Late October 2026: the poller now reads up to `provider.getBlock('finalized')` when the RPC serves that tag, falls back to `head - CONFIRMATIONS` otherwise, and halts with a `reorg_detected` anomaly if the stored cursor block hash no longer matches the chain. See the update section at the end.
 
 Five confirmations on Polygon is about ten seconds. Polygon PoS has historically had re orgs much deeper than that (a widely reported one in February 2023 was over 150 blocks), and while the newer milestone based finality has made deep re orgs far rarer, a fixed count of five is a thin margin. The consequences of a re org deeper than the buffer are asymmetric. A fill that is re orged out leaves the order `filled`, which the code treats as terminal and never revisits, plus an append only `SALE` row in `tbl_marketplacev2_transactions` and a `SOLD` row in listing history, none of which can be corrected by the poller. A `Transfer` or revocation that is re orged out leaves the order `invalid` when it is actually fillable, which is recoverable only if somebody later fills it. Since the cursor never rewinds, the replacement branch's logs for those blocks are never read either.
 
@@ -819,3 +823,44 @@ The one place v1 is stronger is overlap safety. The v1 cron's claim pattern is s
 ## Frontend note
 
 When a marketplace v2 screen shows a listing still "active" for half a minute after a buyer's wallet says the purchase succeeded, that is not a bug in the UI, it is this loop's fifteen second tick plus a five block buffer. The honest UX is to show the buyer an optimistic "purchase submitted, confirming on chain" state from the wallet's own receipt, and let the listing flip to sold when the next poll after confirmation lands. If you ever build an internal status page, `GET /api/v1/marketplacev2/poller/health` gives you `lagBlocks` and `lastTickAt`, and the distinction its comments draw is worth surfacing: a stale `lastTickAt` means the process stopped, while a large `lagBlocks` with a fresh `lastTickAt` means it is alive but falling behind or stuck retrying one range.
+
+## Update from the late October 2026 uat pull
+
+This layer changed more than any other in the pull, mostly in commit `6b92a1fe` (15 October, "upgraded the poller functionality and implemented new access control for poller in the admin panel") and `2f51f97b` (16 October). Several risks listed above are now fixed.
+
+**A cross instance tick lock.** `tick()` now runs `runTick` through `runWithAdvisoryLock(this.dataSource, POLLER_TICK_LOCK, ...)`, from the new `poller/lock/advisory-lock.util.ts`, with `POLLER_TICK_LOCK = 'marketplacev2.poller.tick'`. The helper opens a transaction on its own query runner, calls `pg_try_advisory_xact_lock(hashtext(name))`, and returns `{ acquired: false }` immediately if another process holds it. The file explains why a transaction level lock rather than a session lock: a session lock on a pooled connection would survive a failed unlock. A standby that loses the lock still sets `lastTickAt`, so its health stays fresh. This closes the "two pollers move the cursor backwards" problem from the 29 September incident. The trade off is that one pooled connection sits idle in a transaction for the whole tick, including RPC retries; whether any `idle_in_transaction_session_timeout` is configured on the database is not visible in the code.
+
+**Finality and a re org tripwire.** The upper bound of a range is now `resolveSafeHead(head)`, which uses `provider.getBlock('finalized')` when the RPC serves it and falls back to `head - CONFIRMATIONS` with a one time warning otherwise. The cursor table has a new nullable `lastProcessedBlockHash` column, written by `advanceCursor(to, hash)`. Before each tick, if a hash is stored, `verifyCursorBlock` fetches that block and compares:
+
+```ts
+if (block.hash?.toLowerCase() === expectedHash.toLowerCase()) {
+    return true;
+}
+const message = `${POLLER_REORG_DETECTED_MARKER} at cursor block ${blockNumber}: stored hash ${expectedHash}, chain now has ${block.hash}. Poller HALTED - cursor not advanced. Recover with an admin rewind to a block before the reorg.`;
+```
+
+On a mismatch the poller stops advancing (every tick returns early) until an admin rewinds the cursor. It does not undo anything it already wrote. Note that `getStatus` still measures `lagBlocks` against the raw head, so with the finalized tag a fully caught up poller shows the head to finalized distance as lag.
+
+**Admin rewind.** `ChainEventSource` gained `setCursor(lastProcessedBlock, actorId)`, which only moves the cursor backwards, refuses anything below `pollerStartBlock - 1`, takes the same tick lock (returning `{ status: 'locked' }` if a tick is running), and stores the new block's hash. Its HTTP route lives in the admin management module, not here.
+
+**Anomalies are now stored, not only logged.** A new table, `tbl_marketplacev2_poller_anomaly` (`entity/poller-anomaly.entity.ts`), has `id`, `kind` (a plain `varchar`, not an enum), unique `dedupeKey`, nullable `orderHash`, `txHash`, `blockNumber`, `message`, `createdAt`, and `resolvedAt` / `resolvedBy` for an admin to close it. The three kinds are `fill_verification_mismatch`, `deterministic_log_skip` and `reorg_detected`. `PollerAnomalyService.record` never throws, and its insert is `orUpdate(['resolvedAt', 'resolvedBy', 'message'], ['dedupeKey'])`, so the same anomaly seen again reopens a resolved row. This answers the "no dead letter" and "mismatched fills only produce a log line" risks above with something a human can see, although nothing is retried automatically.
+
+**Cheaper fill handling.** The tick now decodes every `OrderFulfilled` log's order hash first, loads all of ours in one `IN` query (`findOrdersByHash`), and fetches block timestamps only for fills that matched one of our orders. That fixes the "timestamp fetch for every fill on Seaport" risk above.
+
+**Health changes.** `PollerStatus` has a new `state` field, `'disabled' | 'running' | 'unhealthy'`. A process with `POLLER_ENABLED` false now reports `healthy: true, state: 'disabled'` and makes no RPC call, fixing the "a disabled process always reports unhealthy" point. And there is a new route with no guard at all:
+
+```ts
+// src/components/marketplacev2/poller/poller.controller.ts
+@Get('liveness')
+async liveness(@Res({ passthrough: true }) res: ExpressResponse): Promise<{ healthy: boolean; state: string }> {
+    const snapshot = await this.currentLiveness();
+    if (!snapshot.healthy) {
+        res.status(503);
+    }
+    return snapshot;
+}
+```
+
+It is meant for an uptime monitor, returns only `{ healthy, state }` as a raw body (no `Response` envelope), answers 503 when unhealthy or when the status read fails, and caches its answer for ten seconds per process with a shared in flight promise, so a flood of requests costs at most one DB read and one RPC call per ten seconds per instance. The older `GET /poller/health` is unchanged and is still open to any logged in user without a throttle. A new `poller.controller.liveness.spec.ts` covers the cache and the 503.
+
+What is still true from the list above: unknown errors are still classified as transient, the start block fallback and seed behaviour are unchanged, the topic assertion still only pins three topics, and `warn` still does not reach CloudWatch.

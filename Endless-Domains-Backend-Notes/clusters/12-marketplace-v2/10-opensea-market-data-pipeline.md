@@ -72,7 +72,7 @@ async getConfig(): Promise<MarketDataConfig> {
 }
 ```
 
-So the answer to "where does the OpenSea API key come from?" is: the AWS Secrets Manager secret named by the `AWS_MANAGER` environment variable, under the flat key `OPENSEA_API_KEY`, fetched once and then cached in a `Map` inside `SecretsService` (`src/@core/utils/secrets/secrets.service.ts`, which hardcodes region `us-east-1`). The complete list of secret keys this module reads is `MARKET_DATA_ENABLED`, `OPENSEA_API_KEY`, `COINGECKO_API_KEY` (optional, a CoinGecko demo key), and the ten contract keys from the registry. None of them is in the Joi schema in `app-env-validation.ts`; validation happens here instead.
+So the answer to "where does the OpenSea API key come from?" is: the AWS Secrets Manager secret named by the `AWS_MANAGER` environment variable, under the flat key `OPENSEA_API_KEY`, fetched once and then cached in a `Map` inside `SecretsService` (`src/@core/utils/secrets/secrets.service.ts`, which hardcodes region `us-east-1`). The complete list of secret keys this module reads is `MARKET_DATA_ENABLED`, `OPENSEA_API_KEY`, `COINGECKO_API_KEY` (optional at `dc1ba3e8`, a CoinGecko demo key; since October 2026 sent as a pro key, see the update section), `MARKET_DATA_ALLOW_LOCAL` (added October 2026), and the ten contract keys from the registry. None of them is in the Joi schema in `app-env-validation.ts`; validation happens here instead.
 
 `readString` treats anything that is not a string, or is blank after trimming, as missing, which is why the spec `TC1.3b` confirms that a key set to `"   "` is treated as absent. `MARKET_DATA_ENABLED` is compared case insensitively to `'true'`, so `"TRUE"` works and anything else, including a missing key, means disabled. When disabled, `openSeaApiKey` is forced to `null` even if a key exists, which means the client physically cannot call OpenSea in a disabled environment.
 
@@ -254,7 +254,7 @@ Wrapped tokens price as their base token (WETH is ETH), MATIC and POL are the sa
 
 ### `MarketPriceService`
 
-A job calls `fetchPrices()` once at the start of its run, getting a frozen `PriceSnapshot { prices, fetchedAt }`, and passes that same snapshot to `toUsd()` for every amount in the run. The request is a single `GET https://api.coingecko.com/api/v3/simple/price?ids=ethereum,binancecoin,polygon-ecosystem-token&vs_currencies=usd`, sent through the shared `httpClient` with its default 8 second timeout, plus the header `x-cg-demo-api-key` only when `COINGECKO_API_KEY` is configured. Every one of the three prices must be a finite positive number or the whole fetch throws (`market-price.service.ts:66`); there is no partial snapshot and no stale fallback price, so a CoinGecko outage makes the stats and activity jobs fail and the previous cache keeps serving, which is the intended behaviour.
+A job calls `fetchPrices()` once at the start of its run, getting a frozen `PriceSnapshot { prices, fetchedAt }`, and passes that same snapshot to `toUsd()` for every amount in the run. The request is a single `GET https://api.coingecko.com/api/v3/simple/price?ids=ethereum,binancecoin,polygon-ecosystem-token&vs_currencies=usd`, sent through the shared `httpClient` with its default 8 second timeout, plus the header `x-cg-demo-api-key` only when `COINGECKO_API_KEY` is configured. (That was `dc1ba3e8`. Since commit `d3bffe1d` the URL is `https://pro-api.coingecko.com/api/v3/simple/price` and the header is `x-cg-pro-api-key`, and the activity job reuses a cached snapshot for fifteen minutes; see the update section at the end.) Every one of the three prices must be a finite positive number or the whole fetch throws (`market-price.service.ts:66`); there is no partial snapshot and no stale fallback price, so a CoinGecko outage makes the stats and activity jobs fail and the previous cache keeps serving, which is the intended behaviour.
 
 ```ts
 // src/components/marketplacev2/market-data/pricing/market-price.service.ts
@@ -549,3 +549,23 @@ It helps to estimate the steady state. Activity is about 12 to 16 calls a minute
 | `stats/collection-stats.service.ts` | Retired service kept with tests but not provided in the module; harmless but easy to mistake for live code. |
 
 The next note, [`11-market-endpoints-charts-and-the-frontend.md`](11-market-endpoints-charts-and-the-frontend.md), picks up from the cache and walks through the three public endpoints, exactly how each chart is bucketed (including the new average sale price chart), how a React dashboard should consume them, and every spec in the module.
+
+## Update from the late October 2026 uat pull
+
+Three changes, all small.
+
+**CoinGecko now uses the pro API, and the activity job caches prices.** Commit `fffd8b07` (7 October) added `fetchPricesCached()` and commit `d3bffe1d` (16 October) switched the host and header:
+
+```ts
+// src/components/marketplacev2/market-data/pricing/symbol-table.constants.ts
+export const COINGECKO_SIMPLE_PRICE_URL = 'https://pro-api.coingecko.com/api/v3/simple/price'
+
+// src/components/marketplacev2/market-data/pricing/market-price.service.ts
+const headers = coingeckoApiKey ? { 'x-cg-pro-api-key': coingeckoApiKey } : undefined;
+```
+
+`fetchPricesCached` reads the new cache key `market:prices`, and on a miss calls `fetchPrices()` and stores the snapshot for `PRICE_CACHE_TTL_MS`, fifteen minutes. `MarketActivityJob` now uses it, so the every minute job calls CoinGecko about four times an hour instead of sixty. The stats job still calls `fetchPrices()` directly, "so its USD totals are never up to 15 minutes old". This changes the earlier statement that there is no stale price: the activity feed's dollar values can now be up to fifteen minutes old, by design. Errors are more useful too: on a failed call the thrown message now includes CoinGecko's own `status.error_message`, trimmed to 200 characters, and never the headers. One thing to watch: the pro host needs a key, and the header is still only sent when `COINGECKO_API_KEY` is set, so an environment without that key will now fail every price fetch rather than fall back to the free host. The old free URL is left commented out in the constants file.
+
+**Local runs are off by default (commit `60112da8`).** `MarketDataConfigService.getConfig` now requires either `NODE_ENV === 'production'` (PM2 on servers) or a new secret key `MARKET_DATA_ALLOW_LOCAL=true`. Otherwise `enabled` is false and `coingeckoApiKey` is forced to null, even if `MARKET_DATA_ENABLED` is true. This stops a developer's laptop pointed at a shared secret from spending the shared OpenSea and CoinGecko quota. The scheduler's disabled log line now mentions both reasons.
+
+**`MarketDataHealthService` is exported** from `MarketDataModule`, so other modules (the new admin management module) can read job health.

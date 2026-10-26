@@ -31,3 +31,7 @@ Across this cluster alone, admin style write endpoints are protected by at least
 [08-internal-search-analytics-and-event-tracking.md](08-internal-search-analytics-and-event-tracking.md) covers `search-management` (the site's own domain search analytics) and the plain `analytics` folder (the generic frontend event sink), two unrelated things that share a cluster only by proximity.
 
 [09-ads-and-web3-advertising.md](09-ads-and-web3-advertising.md) covers `ads`, including a real, findable bug in one of its filter branches.
+
+## Update from the late October 2026 uat pull
+
+At `uat` commit `9fafee5f` (22 October 2026) the `admin` folder gained a second sub folder, `marketplacev2-management`, the admin side of the new marketplace. Because it belongs with the rest of marketplace v2, it is documented in [../12-marketplace-v2/15-marketplace-v2-admin-apis.md](../12-marketplace-v2/15-marketplace-v2-admin-apis.md), and [01-admin-user-management.md](01-admin-user-management.md) has a short pointer. It adds new flavours to the authorization list in the second cross cutting finding above: subclasses of `SuperAdminAccessGuard` that narrow it to `superAdmin` only (`SuperAdminOnlyGuard`) or widen it to the `marketing` role (`MarketplaceInsightsGuard`). Unlike the controllers criticised above, every route in the new read only controller names its guards explicitly, with no class level default.

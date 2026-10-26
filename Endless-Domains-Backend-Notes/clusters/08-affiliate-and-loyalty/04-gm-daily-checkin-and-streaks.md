@@ -13,7 +13,7 @@
 })
 ```
 
-So the feature is a literal daily check in, gamified with streaks, exactly like a habit tracking app, except the "check in" is a real signed blockchain transaction rather than a button press, and it is only available to someone who already owns one of the company's `.og` domains, enforced by `OgDomainGuard` on every GM route, and who has separately opted into reputation tracking, enforced by `ReputationOptInGuard`.
+So the feature is a literal daily check in, gamified with streaks, exactly like a habit tracking app, except the "check in" is a real signed blockchain transaction rather than a button press, and it is only available to someone who already owns at least one domain, enforced by `DomainHolderGuard` on every GM route (until October 2026 this was `OgDomainGuard` and only `.og` holders got in, see the update section at the end), and who has separately opted into reputation tracking, enforced by `ReputationOptInGuard`.
 
 ## A check in has to be a real transaction
 
@@ -80,3 +80,42 @@ Second, v6 types `provider.getBlock()` as `Promise<Block | null>`. The repositor
 Third, an older ordering bug in `GmService.checkin`. Line 330 calls `ethers.getAddress(rawWalletAddress)` before line 335 checks `if (!rawWalletAddress || !chainIdentifier)`, and it is not inside a `try`. `CreateGmCheckinDto` only validates `walletAddress` with `@IsNotEmpty()` and `@IsString()`, so a string like `'hello'`, or a mixed case address whose EIP 55 checksum is wrong (which a wallet would never send but a hand written client could), makes `getAddress` throw an ethers `INVALID_ARGUMENT` error. That is not an `HttpException`, so NestJS answers with a generic 500 instead of a 400. Moving the normalisation into a `try` that throws `BadRequestException`, the way `contract-deployment.service.ts` lines 42 to 46 already do, would fix it.
 
 The two new spec files are worth reading as examples of good unit tests in this codebase. `gm-verification.service.spec.ts` (14 tests) mocks only `ethers.JsonRpcProvider` through `jest.mock('ethers', ...)` with `jest.requireActual` keeping the rest of ethers real, and then builds genuine GM logs with `iface.encodeEventLog(fragment, values)` (lines 23 to 27), so the real v6 `Interface.parseLog` is exercised on real encoded bytes rather than a mocked decode. It has one test per rejection reason across all seven steps (unsupported chain, missing RPC, fetch failure, missing transaction, receipt failure, pending receipt, reverted status, missing GM event, wrong contract, wrong sender, wrong domain, stale block, block fetch failure) and one all steps pass test. `gm.service.spec.ts` (4 tests) shows a pattern specific to this service: `GmService` gets its repositories through property level `@Inject(...)` decorators (lines 295 to 308) rather than constructor parameters, so the spec constructs it with only the verification service and a fake connection, then assigns `(service as any).gmCheckinRepository` and friends by hand. The fake connection's `createQueryRunner` deliberately throws, which exercises the swallowed founding member failure path described above for free. One test pins `ethers.getAddress('0xd8da6bf26964af9d7eed9e03e53415d37aa96045')` to the independently known checksum `0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045`, and three use `jest.useFakeTimers()` with `jest.setSystemTime(...)` to prove the streak extends from yesterday, resets after a gap, and rolls correctly from 28 February to 1 March 2026. None of the tests cover the `getBlock` null case or the invalid wallet address case above. The codebase wide story is in [../12-marketplace-v2/12-ethers-v6-migration-and-the-new-test-suite.md](../12-marketplace-v2/12-ethers-v6-migration-and-the-new-test-suite.md).
+
+## Update from the late October 2026 uat pull
+
+This section covers `dc1ba3e8` to `9fafee5f` (22 October 2026). The check in logic itself, the seven verification steps, the streak SQL and the founding member lock are all unchanged. What changed is who is allowed in, and what the `primaryDomainId` value the frontend sends actually is.
+
+First, the guard. Commit `764cf04e` (8 October 2026) renamed `src/components/reputation-gm-perk/guards/og-domain.guard.ts` to `domain-holder.guard.ts`, renamed the class from `OgDomainGuard` to `DomainHolderGuard`, and swapped the repository call it makes. Every GM route that used the old guard (`GET` and `POST /gm/favorite-chain`, `POST /gm/checkin`, `GET /gm/today-status`, `GET /gm/streak`, `GET /gm/history`, `GET /gm/transactions`) now uses the new one. Here is the whole change:
+
+```ts
+// src/components/reputation-gm-perk/guards/domain-holder.guard.ts
+/**
+ * Lets a user into reputation, GM, perks, builder profile, NFT collection and contract
+ * deployment when they hold at least one live domain, of any TLD.
+ * (Replaces OgDomainGuard, which only admitted .og holders.)
+ */
+export class DomainHolderGuard implements CanActivate {
+    ...
+        const count = await this.domainRepo.countDomainsByUser(userId);   // was countOgDomainsByUser
+        if (count === 0) {
+            throw new ForbiddenException('You must own a domain to access this feature');
+        }
+```
+
+The old repository method had `.andWhere("d.domainName LIKE '%.og'")`. The new `countDomainsByUser` in `src/components/domain/domain-detail/domain-detail-bc.repo.ts` (line 547) keeps only `userId` and `isDeleted = false`, so any row in `tbl_domain_detail_bc` that belongs to you, of any TLD, now counts. Be aware that "live" in the guard's comment only means "not soft deleted". I did not see an expiry check in that query, so an expired ENS name that is still sitting in the table would, as far as I can tell from the code, still let a user through.
+
+Second, the value. `primaryDomainId` used to be the domain NFT's `token_id`. It is now a "domain key", the full name run through ethers' `namehash` and written as a decimal string, produced by `computeDomainKey` in `src/@core/utils/domain-key.util.ts`. The reason is spelled out in that file: for `.og` (Unstoppable Domains) the token id already is the namehash of the full name, so nothing changes for `.og`, but ENS `.eth`, SPACE ID `.bnb` and `.arb` mint their token ids from the label alone, so `alice.eth`, `alice.bnb` and `alice.arb` share a `token_id`. Once non `.og` domains were allowed, `token_id` stopped being a safe identity, and the domain key replaced it. The [reputation note](05-reputation-scoring-system.md) has the full story.
+
+For GM this shows up in three places. `CreateGmCheckinDto.primaryDomainId` gained a regex check:
+
+```ts
+// src/components/reputation-gm-perk/gm/dtos/create-gm-checkin.dto.ts
+@IsNotEmpty()
+@IsString()
+@Matches(DOMAIN_KEY_PATTERN, { message: DOMAIN_KEY_MESSAGE })   // /^[0-9]{1,78}$/
+primaryDomainId: string;
+```
+
+The query parameter on `GET /gm/today-status`, `GET /gm/streak` and `GET /gm/history` now goes through a new pipe, `@Query('primaryDomainId', ParseDomainKeyPipe)`, from `src/@core/validation-pipes/domain-key.pipe.ts`. That pipe runs the same regex and throws a 400 with the message "primaryDomainId must be a domain key (decimal digits only, up to 78 characters)". A 256 bit number has at most 78 decimal digits, which is where the 78 comes from. So if you are building the frontend, anything that is not plain digits (a UUID, a domain name, a hex string) is now rejected before it ever reaches the service. And inside `GmService.checkin` (around line 373), the best effort lookup of the domain name that gets compared against the GM event log moved from `findByTokenIdAndUserId` to `findByDomainKeyAndUserId`.
+
+The GM spec file only changed its mocks to match. There are no new GM specific tests in this pull, but the new guard has its own small spec, `guards/domain-holder.guard.spec.ts`, with two tests, one asserting the new message and one asserting it no longer mentions `.og`.

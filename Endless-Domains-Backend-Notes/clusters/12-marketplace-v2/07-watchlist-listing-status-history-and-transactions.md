@@ -323,7 +323,10 @@ There is a subtlety in how this is wired that the comment's phrase "shares that 
 ```ts
 // src/components/marketplacev2/listing-status/entity/listing-history.entity.ts
 @Entity({ name: 'tbl_marketplacev2_listing_history' })
-@Unique('uq_marketplacev2_listing_history_order_hash_event_type', ['orderHash', 'eventType'])
+// At dc1ba3e8 this line was @Unique('uq_marketplacev2_listing_history_order_hash_event_type', ['orderHash', 'eventType']).
+// Since October 2026 it is replaced by an expression unique index, see the update section at the end.
+@Index('uq_marketplacev2_listing_history_order_hash_event_type_tx', { synchronize: false })
+@Index('idx_marketplacev2_listing_history_occurred_at', ['occurredAt'])
 @Index('idx_marketplacev2_listing_history_user_id_created_at', ['userId', 'createdAt'])
 @Index('idx_marketplacev2_listing_history_token_contract_token_id_created_at', ['tokenContract', 'tokenId', 'createdAt'])
 export class ListingHistoryEntity {
@@ -367,7 +370,9 @@ export enum ListingEventType {
     SOLD = 'SOLD',
     INVALIDATED = 'INVALIDATED',
     /** The listing's own endTime passed while it was still active - see OrderService.expireIfStale. */
-    EXPIRED = 'EXPIRED'
+    EXPIRED = 'EXPIRED',
+    /** Added in October 2026: an invalidated listing became valid again (ownership or approval restored on chain). */
+    REACTIVATED = 'REACTIVATED'
 }
 ```
 
@@ -379,14 +384,14 @@ export enum ListingEventType {
 | `tokenId` | `varchar` | NFT token id as a decimal string |
 | `tokenContract` | `varchar` | NFT contract address |
 | `orderHash` | `varchar(66)` | the order this event belongs to |
-| `eventType` | enum | `LISTED`, `CANCELLED`, `SOLD`, `INVALIDATED`, `EXPIRED` |
+| `eventType` | enum | `LISTED`, `CANCELLED`, `SOLD`, `INVALIDATED`, `EXPIRED`, and since October 2026 `REACTIVATED` |
 | `txHash` | `varchar`, nullable | set for on chain events (SOLD, INVALIDATED, on chain CANCELLED); `null` for off chain ones (LISTED, off chain CANCELLED, EXPIRED) |
 | `occurredAt` | `timestamp` | when it really happened: block time for chain events, request time for API events |
 | `createdAt` | `timestamp` | when the row was written, for debugging only |
 
 The split between `occurredAt` and `createdAt` is a classic event sourcing habit. If the poller is down for an hour and then catches up, a sale that happened at 10:00 is written at 11:00; `occurredAt` says 10:00, `createdAt` says 11:00, and any UI should render `occurredAt`. The enum's comment explains why SOLD and INVALIDATED exist alongside the user triggered LISTED and CANCELLED: recording only what the user did would leave a domain that quietly sold or was invalidated with no explanation of why it stopped being listed. EXPIRED was added for listings whose `endTime` passed while still active.
 
-The unique constraint on `(orderHash, eventType)` is the idempotency mechanism. An order can be created once, cancelled once, sold once, invalidated once, and expired once, so one row per pair is always correct, and a replay of the same event becomes a no op at the database.
+At `dc1ba3e8` the unique constraint on `(orderHash, eventType)` was the idempotency mechanism: one row per pair, and a replay became a no op at the database. Since the October 2026 pull the key is `(orderHash, eventType, COALESCE(txHash, ''))`, because an order can now be invalidated, reactivated and invalidated again, each in its own transaction. (Corrected for the late October 2026 pull; see the update section at the end of this note.)
 
 ### Who writes it, and in what transaction
 
@@ -791,7 +796,7 @@ One honest note on the two "unique violation is a real ON CONFLICT DO NOTHING at
 
 **The recent feed counts the whole table on every call.** `findAndCount` (`transaction.service.ts:61`) runs `COUNT(*)` over all sales per request, mitigated only by the 60 second cache header; `offset` has no maximum.
 
-**Seller side and per domain sale history are indexed but not exposed.** `idx_marketplacev2_transactions_seller_occurred_at` and `idx_marketplacev2_transactions_token_contract_token_id` have no reading endpoint yet, so a seller cannot see their own receipts with gas data.
+**Per domain sale history is indexed but not exposed.** `idx_marketplacev2_transactions_token_contract_token_id` has no reading endpoint. The seller side is now read by the `SOLD` bucket of the new history API ([13](13-the-history-api.md)), though that returns no gas data. (Corrected for the late October 2026 pull; see the update section at the end of this note.)
 
 **History requires a fresh wallet signature without needing one.** `GET /listing-history` applies `RequireVerifiedWalletGuard` (`order.controller.ts:300`) although it queries only by `userId`, forcing a wallet re verification every hour to read one's own timeline, while the similar my domains and watchlist reads need only a JWT.
 
@@ -800,3 +805,26 @@ One honest note on the two "unique violation is a real ON CONFLICT DO NOTHING at
 ## Frontend note
 
 The pattern worth taking away from these four tables is the division of labour. The orders table is the truth; the listing status table is a cache shaped for one screen; the history table is an immutable diary; and the transaction table is an immutable ledger that only the chain itself (through the poller) is allowed to write. As a frontend developer you can lean on that: render "listed or not" from my domains, render "what happened" from listing history, render "what was paid" from transactions, and when in doubt about whether something is for sale right now, ask the order detail route, which is the only one that checks the real predicate at the moment you ask.
+
+## Update from the late October 2026 uat pull
+
+Four things changed for these tables.
+
+**Listing history is now keyed on the transaction too.** Commit `2f51f97b` removed the `@Unique(['orderHash', 'eventType'])` decorator, and commit `e04edd3c` added `src/migration/1792200000000-ListingHistoryUniqueWithTxHash.ts`:
+
+```ts
+public async up(queryRunner: QueryRunner): Promise<void> {
+    await queryRunner.query(`ALTER TABLE "tbl_marketplacev2_listing_history" DROP CONSTRAINT "uq_marketplacev2_listing_history_order_hash_event_type"`);
+    await queryRunner.query(`CREATE UNIQUE INDEX "uq_marketplacev2_listing_history_order_hash_event_type_tx" ON "tbl_marketplacev2_listing_history" ("orderHash", "eventType", COALESCE("txHash", ''))`);
+}
+```
+
+The reason is the new revalidation in [09](09-applying-seaport-and-domain-events.md): an order can now go invalid, become active again (`REACTIVATED`), and go invalid again, and under the old key the second `INVALIDATED` row was silently dropped by `ON CONFLICT DO NOTHING`. `COALESCE(txHash, '')` matters because Postgres treats NULLs as distinct, so without it the off chain rows (LISTED, API CANCELLED, EXPIRED) would lose their replay protection. Commit `468bd237` then declared the index on the entity with `@Index('uq_marketplacev2_listing_history_order_hash_event_type_tx', { synchronize: false })`, and its comment explains why: an auto generated deploy migration (`1792564305848`) had dropped the index on UAT because the entity did not know about it. Two cautions, both from reading the code only. The entity comment says the index "is created by migration 1792700000000", but the file in the repo is `1792200000000`. And `run/deploy.sh` still deletes `src/migration` before generating and running migrations, so the committed file does not appear to run through the normal deploy. If neither the old constraint nor the new index exists in a database, `record()`'s `.orIgnore()` has nothing to conflict with and replays would insert duplicates. A new spec, `listing-status/listing-history-unique.migration.spec.ts`, checks only the SQL strings the migration emits.
+
+**A new event type.** `ListingEventType.REACTIVATED` is written by the poller when an invalidated order becomes valid again. The table and enum above are corrected in place.
+
+**New admin indexes (commit `e04edd3c`, "Sprint 14").** `idx_marketplacev2_listing_history_occurred_at`, `idx_marketplacev2_listing_status_updated_at`, `idx_marketplacev2_watchlist_created_at`, and on transactions two `synchronize: false` expression indexes, `idx_marketplacev2_transactions_seller_lower` and `idx_marketplacev2_transactions_buyer_lower`. Those last two would fix the "buyer lookups cannot use their index" point above if they exist, but their comment says they are created by `docs/MPV2_ADMIN/sql/sprint14-expression-indexes.js`, which is not tracked in the repository at `9fafee5f`.
+
+**The watchlist sends an email on add (commit `72013ea6`).** `WatchlistService.add` now calls a private `notifyAdded` after a successful save. The watchlist row has no domain name, so it looks up the newest order for the token and skips the email if there is none; every failure is swallowed. Because `notifyAdded` is awaited (only the send itself is `void`ed), the add response now waits for one extra `findOne` on the orders table. Adding the same token twice still hits the unique violation branch and sends nothing.
+
+Finally, `tbl_marketplacev2_transactions`, `tbl_marketplacev2_orders` and `tbl_marketplacev2_listing_history` now have a second reader besides the endpoints above: the merged history API in [13](13-the-history-api.md), which reads BUY and SOLD from transactions, active LISTING rows from orders, and DELIST from listing history `CANCELLED` rows.

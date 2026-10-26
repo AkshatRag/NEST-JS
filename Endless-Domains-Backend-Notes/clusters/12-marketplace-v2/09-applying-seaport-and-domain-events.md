@@ -304,7 +304,9 @@ Only `active` orders are eligible. An order already soft cancelled, expired or i
 
 `occurredAt` is always processing time in practice, because the tick loop passes the raw `log` (with no `blockTimestamp`) for cancels, unlike fills. During catch up after downtime, the `CANCELLED` row's `occurredAt` can be hours later than the actual cancel, and the `ListingHistoryEntity` comment's promise that `occurredAt` is "never poller processing time" does not hold for this event type.
 
-## CounterIncremented, deliberately not handled
+## CounterIncremented, deliberately not handled (at `dc1ba3e8`)
+
+> Late October 2026: this is no longer true. Since commit `6b92a1fe` the handler invalidates the maker's active orders with a lower counter, using `invalidReason = 'counter_incremented'`, almost exactly the fix suggested below. See the update section at the end of this note.
 
 `CounterIncremented(uint256 newCounter, address indexed offerer)` fires when a seller calls Seaport's `incrementCounter`, which instantly invalidates every order they ever signed with an older counter, on every marketplace. Our UI never offers it, so it can only come from another marketplace's "cancel all" button.
 
@@ -465,7 +467,7 @@ The poller delivers each log at least once. Replays happen after a crash between
 | `OrderFulfilled` | Early return if already `filled` | `WHERE status IN (active, cancelled, invalid, expired)` | `SALE` unique on `(orderHash, transactionType)`; `SOLD` unique on `(orderHash, eventType)`; both `ON CONFLICT DO NOTHING` | No writes, warning log |
 | `OrderFulfilled`, verification mismatch | none | nothing written | nothing written | Same error log again |
 | `OrderCancelled` | none | `WHERE status = 'active'` with `RETURNING` | `CANCELLED` unique | Zero rows, debug log |
-| `CounterIncremented` | none | nothing written | nothing written | Same warning again |
+| `CounterIncremented` | none (at `dc1ba3e8`; since October 2026 the update is `WHERE maker AND status = 'active' AND counter < newCounter`) | nothing written at `dc1ba3e8` | `INVALIDATED` unique per transaction since October 2026 | Zero rows, debug log |
 | `Transfer` | `findOne` only `active`; stale replay check | `WHERE status = 'active' AND "createdAt" < occurredAt` | `INVALIDATED` unique | Zero rows or not found |
 | `ApprovalForAll` | operator and `approved` filters | `WHERE maker AND status = 'active' AND "createdAt" < occurredAt` with `RETURNING` | `INVALIDATED` unique | Zero rows |
 
@@ -495,7 +497,7 @@ Two pollers racing each other are serialised the same way, which is why the data
 
 | Where | Risk | Concrete failure |
 |---|---|---|
-| `application/seaport-event-application.service.ts:301-309` | `CounterIncremented` is logged, never applied | A seller bumps their counter on another marketplace; their listings stay `active` here and every buyer's transaction reverts |
+| `application/seaport-event-application.service.ts:301-309` (fixed in `6b92a1fe`) | `CounterIncremented` is logged, never applied | A seller bumps their counter on another marketplace; their listings stay `active` here and every buyer's transaction reverts |
 | `application/seaport-event-application.service.ts:307` | That alert is a `warn`, which never reaches CloudWatch | Nobody sees it in production |
 | `application/seaport-event-application.service.ts:308` | Returns `true` for every counter bump on Seaport | `counts.matched` on the health endpoint is inflated by other marketplaces' sellers |
 | `application/seaport-event-application.service.ts:103-108` | Mismatched fills only produce a log line, no flag or queue | A sold domain can stay `active` indefinitely, and nobody is prompted to look |
@@ -507,9 +509,9 @@ Two pollers racing each other are serialised the same way, which is why the data
 | `application/domain-event-application.service.ts:147, 153, 226` | Stale replay guard compares chain time with server time in a `timestamp` (no zone) column | Clock skew of a second or two, or an order created by a process in another time zone, makes a genuine transfer look stale, leaving a ghost listing |
 | `application/domain-event-application.service.ts:226` | No `tokenContract` condition on revocation | Fine today; wrong the day a second collection is listed |
 | `application/domain-event-application.service.ts:66-72` | Block fetched per log, no cache, and a missing block throws a code less error | Several domain events in one block repeat the same RPC call; a node that cannot find the block wedges the poller on that range (transient classification) |
-| `application/domain-event-application.service.ts:153`, `:225` | Invalidation is one way | A domain moved out and back, or approval revoked and re granted, stays hidden from browse even though it is fillable |
+| `application/domain-event-application.service.ts:153`, `:225` (fixed in `6b92a1fe`, revalidation added) | Invalidation is one way | A domain moved out and back, or approval revoked and re granted, stays hidden from browse even though it is fillable |
 | `application/*.service.ts` `resolveOrderUserId` | Legacy fallback runs outside the transaction's manager and is copy pasted three times | Two pool connections per legacy event; the three copies can drift |
-| `listing-status/entity/listing-history.entity.ts:14` | One history row per `(orderHash, eventType)` | A second invalidation of the same order is silently not recorded |
+| `listing-status/entity/listing-history.entity.ts:14` (changed in `2f51f97b` and `e04edd3c`, now keyed on txHash too) | One history row per `(orderHash, eventType)` | A second invalidation of the same order is silently not recorded |
 | `order/order.service.ts` `cancel` (around line 750) | Off chain cancel does not kill the signature | A seller who "cancelled" can still be sold out from under them; the poller records it as a fill |
 
 ## The tests, file by file
@@ -575,3 +577,32 @@ The fakes have limits worth knowing before you lean on this file. `FakeUpdateQue
 ## Frontend note
 
 The statuses the poller writes map directly onto UI states, and the reasons are worth showing rather than flattening. An `invalid` order with `invalidReason: owner_changed` means the seller moved the domain; with `approval_revoked`, the seller withdrew Seaport's permission and every one of their listings went at once. A `filled` order that previously showed `cancelled` is a real sale of a listing the seller thought they had cancelled, and deserves a clear explanation on the seller's history screen. And a listing that stays `active` while purchases keep failing on chain is the `CounterIncremented` gap: if your UI sees a buyer's Seaport transaction revert with an invalid order error, telling the user "this listing is no longer valid on chain" is more honest than a generic failure, because the backend genuinely does not know yet.
+
+## Update from the late October 2026 uat pull
+
+Both application services changed substantially in commit `6b92a1fe`, with email hooks added from `72013ea6`.
+
+**CounterIncremented is now applied.** The handler checksums the offerer, resolves the block timestamp, and in one transaction runs:
+
+```ts
+.update(OrderEntity)
+.set({ status: OrderStatus.INVALID, invalidReason: OrderInvalidReason.COUNTER_INCREMENTED })
+.where('maker = :maker AND status = :status AND CAST("counter" AS numeric) < CAST(:newCounter AS numeric)', { maker: offerer, status: OrderStatus.ACTIVE, newCounter })
+.returning(['orderHash', 'tokenId', 'domainName', 'tokenContract', 'userId'])
+```
+
+For each returned row it upserts listing status to unlisted and records an `INVALIDATED` history row with the counter transaction's hash. It now returns `false` when none of our orders were touched, so other marketplaces' counter bumps no longer inflate `counts.matched`. The comment notes the counter itself is the replay guard: an invalidated order is no longer active, and orders signed after the bump have a counter at least `newCounter`. `OrderInvalidReason` gained `COUNTER_INCREMENTED = 'counter_incremented'`.
+
+**Invalidation is no longer one way.** `DomainEventApplicationService` can now reactivate orders:
+
+When a `Transfer` finds no active order, `revalidateOwnerReturned` looks for the newest `invalid` order with reason `owner_changed` whose maker is the transfer's `to`. When an `ApprovalForAll` grants approval to Seaport, `revalidateApprovalRestored` takes all of that owner's `approval_revoked` orders. Each candidate goes through `reactivateIfValid`, which skips it if `endTime` has passed, then reads the chain with four view calls (`ownerOf`, `isApprovedForAll`, Seaport `getCounter` and `getOrderStatus`) and reactivates only if the maker still owns the token, Seaport is approved, the counter is unchanged, and the order is neither cancelled nor filled on chain, and no other active order exists for the token. The update is conditional on the same `status` and `invalidReason` it checked, and writes `upsertListed` plus a `REACTIVATED` history row. A reverted chain read (`CALL_EXCEPTION`) leaves the order invalid; any other error throws so the tick retries. One subtlety: those reads run against the latest state of the chain at processing time, not the block of the event, so during a catch up the decision reflects current ownership. `counter_incremented` orders are never reactivated, which is correct, since a bumped counter cannot be undone.
+
+**Anomalies.** A fill verification mismatch now also calls `anomalyService.record` with kind `fill_verification_mismatch` and dedupe key `kind:txHash:orderHash`, see [08](08-the-onchain-event-poller-architecture.md).
+
+**Fill lookup.** `applyOrderFulfilled` accepts an optional `prefetchedOrders` map from the tick's single `IN` query; when it is passed, a missing hash means "not ours" without a per log `findOne`.
+
+**Emails after commit.** After a real state change (never on a replay, because each call sits after the `affected` or `touched.length` guard), the services now call the marketplace email service: `notifySold` and `notifyWatchersSold` after a fill, `notifyListingEnded` with `CANCELLED` after an on chain cancel, and with `INVALIDATED` plus `OWNER_CHANGED`, `APPROVAL_REVOKED` or `COUNTER_INCREMENTED` after invalidations. All are fire and forget. This is exactly the placement the idempotency section above asked for. Reactivation sends no email.
+
+**History uniqueness.** The idempotency table above assumed one history row per `(orderHash, eventType)`. The key is now `(orderHash, eventType, COALESCE(txHash, ''))`, so a second invalidation of the same order in a different transaction is recorded, and a replay of the same transaction is still ignored. See [07](07-watchlist-listing-status-history-and-transactions.md) for the migration and its caveats.
+
+The specs `seaport-event-application.service.spec.ts` and `domain-event-application.service.spec.ts` grew by about 170 lines each for these paths, with `readChainState` declared `protected` so tests can stub it without an RPC.

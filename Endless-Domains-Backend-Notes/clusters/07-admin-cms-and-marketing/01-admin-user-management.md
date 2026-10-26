@@ -2,7 +2,7 @@
 
 ## What actually lives under `admin`
 
-The task description guessed, based on the folder name, that `admin` would hold user management, and it turned out to be exactly right and nothing more. The entire `src/components/admin` folder contains one sub-folder, `user-management`, and nothing else. Whatever other admin surfaces this company has (managing landing page content, TLD metadata, ads, and so on, all covered elsewhere in this cluster) live in their own top level component folders rather than under `admin`, so `admin` specifically means one thing here, an internal dashboard for managing the platform's end users.
+The task description guessed, based on the folder name, that `admin` would hold user management, and it turned out to be exactly right and nothing more. At the original baseline the entire `src/components/admin` folder contained one sub-folder, `user-management`, and nothing else (since October 2026 it has a second one, `marketplacev2-management`, see the update section at the bottom). Whatever other admin surfaces this company has (managing landing page content, TLD metadata, ads, and so on, all covered elsewhere in this cluster) live in their own top level component folders rather than under `admin`, so `admin` specifically means one thing here, an internal dashboard for managing the platform's end users.
 
 ## The shape of the feature
 
@@ -61,3 +61,9 @@ this.eventEmitter.emit(LOGSNAG_IDENTIFY, {
 ```
 
 This fires every time an admin updates a user's email, with a hardcoded user id and every property left as an empty string. Whatever this was meant to do for LogSnag (the analytics identify service this project depends on), it is not doing it correctly today, and it reads like a debugging leftover that shipped.
+
+## Update from the late October 2026 uat pull
+
+Checked against `uat` commit `9fafee5f` (22 October 2026). `user-management` itself is unchanged, but `src/components/admin` is no longer a one folder affair. Commit `fd04bbcc` (6 October) added `src/components/admin/marketplacev2-management`, wired into `app.module.ts` as `Marketplacev2ManagementModule` right after `UserManagementModule`, and later commits grew it to two controllers, about twenty five routes under `/api/v1/admin/marketplacev2`, a 1,200 line service and thirteen spec files. It gives the admin panel read access to the marketplace v2 tables (orders, listing status, listing history, watchlist, transactions), KPI and chart endpoints, a data health report, and write controls for the on chain poller (resolve an anomaly, rewind the cursor). It is covered in full in [../12-marketplace-v2/15-marketplace-v2-admin-apis.md](../12-marketplace-v2/15-marketplace-v2-admin-apis.md).
+
+Two things from that module are relevant to this note. First, it shows a more careful pattern than `user-management` for exposing users to admins: every list resolves raw user ids and wallets into emails with one batched query per page (`AdminUserLookupService`), and every `userEmail` filter escapes `%` and `_` before an `ILIKE`. Second, admin access is no longer just "has `superAdmin` or `Admin`". `SuperAdminAccessGuard` now has a `protected isAllowedRole(role)` method (commit `2f51f97b`, same two roles as before), and two subclasses use it: `SuperAdminOnlyGuard` admits only `superAdmin`, and `MarketplaceInsightsGuard` also admits the `marketing` role and records an `insights` audience meant to hide identities. That masking does not actually work on the list routes, which is explained in the note linked above.
