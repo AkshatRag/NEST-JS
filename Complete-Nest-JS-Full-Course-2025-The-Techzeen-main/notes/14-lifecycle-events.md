@@ -1,5 +1,26 @@
 # 14. Lifecycle Events
 
+## Prerequisites, Required Tools & Generator Commands
+
+Before implementing lifecycle hooks, review the required tools and commands:
+
+### 1. Required Packages
+All lifecycle interfaces (`OnModuleInit`, `OnApplicationBootstrap`, `OnModuleDestroy`, `OnApplicationShutdown`) are built into `@nestjs/common` with zero external dependencies needed:
+```bash
+npm install @nestjs/common @nestjs/core
+```
+
+### 2. Nest CLI Generator Command
+To generate a service or provider that implements lifecycle hooks (such as `DatabaseService` in this repo):
+```bash
+nest generate service database
+# Shorthand:
+nest g s database --no-spec
+```
+
+### 3. Activating OS Signal Listeners in `main.ts`
+Remember that shutdown hooks require `app.enableShutdownHooks()` to be called in `main.ts` so the Node process listens for termination signals (`SIGINT`, `SIGTERM`).
+
 ## What a lifecycle hook is
 
 A NestJS application does not just spring into existence fully formed and then run forever unchanged. It goes through distinct stages: modules and their providers get created and initialized, the app finishes bootstrapping and starts accepting requests, and eventually the app shuts down. A lifecycle hook is a specially named method that NestJS will automatically call for you at one of these specific stages, if your class implements the matching interface. The slide deck's summary is exactly right: these are "special methods/hooks provided by NestJS, automatically called at different stages of a module/service/component's life, used to perform actions during creation or destruction."

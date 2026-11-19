@@ -1,5 +1,27 @@
 # 12. Middleware
 
+## Prerequisites, Required Tools & Generator Commands
+
+Before writing middleware, review the required dependencies and CLI commands:
+
+### 1. Required Packages & Type Definitions
+NestJS middleware uses the Express request, response, and next function signatures. Ensure you have the core packages and Express types installed:
+```bash
+# Core framework
+npm install @nestjs/common @nestjs/core
+
+# Express TypeScript type definitions (for Request, Response, NextFunction)
+npm install -D @types/express
+```
+
+### 2. Nest CLI Generator Command for Middleware
+To generate a middleware class (like the `LoggerMiddleware` in this repo):
+```bash
+nest generate middleware middleware/logger
+# Shorthand:
+nest g mi middleware/logger --no-spec
+```
+
 ## What middleware is
 
 Middleware is a function (or, in NestJS, often a class) that runs before a request reaches its controller. The slide deck's definition is exactly right: "Middleware runs before the request reaches the controller." This concept did not originate with NestJS; it comes straight from Express, and NestJS's middleware system is built directly on top of it, which is why the shape of a NestJS middleware class should look familiar if you have ever used Express.

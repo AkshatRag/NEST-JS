@@ -1,5 +1,50 @@
 # 1. Introduction to NestJS
 
+## Prerequisites, Required Tools & Installation Commands
+
+Before diving into NestJS, you need to install the Node.js runtime and the official NestJS CLI tool.
+
+### 1. Required System Tools
+- **Node.js**: Version 18.x or 20.x+ LTS (download from [nodejs.org](https://nodejs.org/))
+- **npm** (comes with Node.js) or another package manager (yarn / pnpm)
+  Verify installation in your terminal:
+  ```bash
+  node -v
+  npm -v
+  ```
+
+### 2. Install NestJS CLI Globally
+The Nest CLI allows you to create projects and scaffold controllers, modules, and services with single commands:
+```bash
+npm install -g @nestjs/cli
+```
+Verify the CLI is installed:
+```bash
+nest --version
+```
+
+### 3. Create a Brand-New NestJS Project
+To create a new NestJS application from scratch:
+```bash
+nest new my-nest-app
+```
+(Choose `npm` when prompted for the package manager.)
+
+Navigate into your new project:
+```bash
+cd my-nest-app
+```
+
+### 4. Core Libraries Installed Behind the Scenes
+When a NestJS app is created, the CLI installs these core packages:
+```bash
+# Core framework and default HTTP platform (Express adapter)
+npm install @nestjs/core @nestjs/common @nestjs/platform-express
+
+# Required dependencies for decorator metadata and reactive programming (Observables)
+npm install reflect-metadata rxjs
+```
+
 ## What problem are we even solving
 
 Before touching NestJS, it helps to know what it is replacing. Node.js by itself is just a JavaScript runtime, it does not know anything about HTTP servers, routes, or requests. Most people's first backend framework is Express, which is very minimal. In Express, you write something like this:

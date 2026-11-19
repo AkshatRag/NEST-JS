@@ -1,5 +1,46 @@
 # 2. Project Setup and Structure
 
+## Prerequisites, Required Tools & Installation Commands
+
+To set up, install, and run this NestJS project structure from scratch, use the following tools and installation commands:
+
+### 1. Prerequisites & Global Tools
+- **Node.js** (v18.x or v20+ LTS)
+- **Nest CLI** (for running the app with `nest start --watch` and building):
+  ```bash
+  npm install -g @nestjs/cli
+  ```
+
+### 2. Install Project Dependencies
+If you have cloned or downloaded this project folder:
+```bash
+# Install all required dependencies listed in package.json
+npm install
+```
+
+### 3. Step-by-Step Installation Commands for All Libraries
+If you were installing every package used in this project manually:
+```bash
+# Production Runtime Dependencies:
+# Core NestJS framework and Express HTTP adapter
+npm install @nestjs/core @nestjs/common @nestjs/platform-express
+
+# Reflection metadata and RxJS (reactive extensions used by NestJS)
+npm install reflect-metadata rxjs
+
+# Environment variable management (.env support)
+npm install @nestjs/config
+
+# DTO validation and object transformation
+npm install class-validator class-transformer
+
+# Developer & Tooling Dependencies:
+npm install -D @nestjs/cli @nestjs/schematics @nestjs/testing
+npm install -D typescript ts-node tsconfig-paths @types/node @types/express
+npm install -D jest ts-jest supertest @types/jest @types/supertest
+npm install -D eslint prettier eslint-config-prettier eslint-plugin-prettier typescript-eslint globals
+```
+
 ## The npm scripts that run this project
 
 Open `package.json` and look at the `scripts` block:

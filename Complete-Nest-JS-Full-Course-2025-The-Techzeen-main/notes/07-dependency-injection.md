@@ -1,5 +1,36 @@
 # 7. Dependency Injection (DI)
 
+## Prerequisites, Required Tools & Libraries
+
+Before Dependency Injection can function, NestJS relies on specific metadata reflection packages and TypeScript compiler settings:
+
+### 1. Required Packages
+- **`reflect-metadata`**: Required by TypeScript and NestJS to emit and read design-time type metadata off constructor parameters at runtime.
+- **`@nestjs/core` & `@nestjs/common`**: Contain the IoC container engine and the `@Injectable()` decorator.
+  ```bash
+  npm install @nestjs/core @nestjs/common reflect-metadata
+  ```
+
+### 2. TypeScript Compiler Flags (`tsconfig.json`)
+Make sure your `tsconfig.json` has the following two flags enabled, otherwise NestJS cannot detect constructor parameter types for automatic injection:
+```json
+{
+  "compilerOptions": {
+    "experimentalDecorators": true,
+    "emitDecoratorMetadata": true
+  }
+}
+```
+
+### 3. Nest CLI Generators for Injectable Classes
+```bash
+# Generate any injectable service:
+nest generate service <name>     # shorthand: nest g s <name>
+
+# Generate a custom provider/class:
+nest generate class <name>       # shorthand: nest g cl <name>
+```
+
 ## The problem DI solves, shown without NestJS first
 
 Imagine you did not have any framework at all, and you wrote this by hand:

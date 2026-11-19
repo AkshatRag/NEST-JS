@@ -1,5 +1,44 @@
 # 11. Guards and Authorization
 
+## Prerequisites, Required Tools & Generator Commands
+
+Before implementing authentication and role-based guards, review the required packages and Nest CLI commands:
+
+### 1. Required Packages
+All core guard interfaces (`CanActivate`, `ExecutionContext`, `SetMetadata`, `UseGuards`) and `Reflector` are provided by the core packages:
+```bash
+npm install @nestjs/common @nestjs/core rxjs
+```
+(RxJS is required because `canActivate()` can return a `boolean`, a `Promise<boolean>`, or an `Observable<boolean>`.)
+
+### 2. Nest CLI Generator Commands for Guards and Custom Decorators
+You can generate guard files and custom decorator files with the Nest CLI:
+```bash
+# Generate AuthGuard:
+nest generate guard guards/auth
+# Shorthand:
+nest g gu guards/auth --no-spec
+
+# Generate RolesGuard:
+nest generate guard guards/roles
+# Shorthand:
+nest g gu guards/roles --no-spec
+
+# Generate Custom Decorator (e.g., @Roles()):
+nest generate decorator guards/roles/roles --no-spec
+# Shorthand:
+nest g d guards/roles/roles --no-spec
+```
+
+### 3. API Testing Tools (Sending Custom Headers)
+To test guards that inspect headers (like `Authorization` or `x-user-role`):
+- **Postman / Thunder Client**: Use the **Headers** tab to add `Authorization: Bearer my-secret-token` or `x-user-role: admin`.
+- **cURL**:
+  ```bash
+  curl -H "Authorization: Bearer my-secret-token" http://localhost:3000/product
+  curl -H "x-user-role: admin" http://localhost:3000/user-roles/admin-data
+  ```
+
 ## What "protecting a route" actually means
 
 The slides frame this well: protecting a route means restricting access to it so only authorized requests get through, for example only logged in users, or only users with a specific role like admin. A guard is the NestJS building block designed specifically for this decision: should this particular request be allowed to continue, or should it be stopped right here?

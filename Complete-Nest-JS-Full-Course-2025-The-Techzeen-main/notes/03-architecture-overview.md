@@ -1,5 +1,39 @@
 # 3. Architecture Overview
 
+## Prerequisites, Required Tools & CLI Commands
+
+To understand, scaffold, and interact with the 6 architectural components of NestJS (Client, Controller, Service, Provider, Module, DI), you need the following tools and commands:
+
+### 1. Essential Tools & Clients
+- **NestJS CLI**: Needed to generate and scaffold each architectural component automatically:
+  ```bash
+  npm install -g @nestjs/cli
+  ```
+- **API Client (for testing the "Client" piece)**:
+  - Postman, Thunder Client (VS Code extension), Insomnia, or command line `curl`.
+
+### 2. Core Libraries
+These architectural building blocks rely on the core NestJS decorators provided by:
+```bash
+npm install @nestjs/common @nestjs/core reflect-metadata
+```
+
+### 3. Nest CLI Generator Commands for Architecture Components
+Instead of manually creating files and wiring them, the Nest CLI provides generator commands:
+```bash
+# Generate a Module (the container):
+nest generate module <name>       # shorthand: nest g mo <name>
+
+# Generate a Controller (the waiter/routing layer):
+nest generate controller <name>   # shorthand: nest g co <name>
+
+# Generate a Service/Provider (the kitchen/business logic):
+nest generate service <name>      # shorthand: nest g s <name>
+
+# Generate a full end-to-end CRUD resource (Module + Controller + Service + DTOs):
+nest generate resource <name>     # shorthand: nest g res <name>
+```
+
 This note is the map you should keep coming back to. Once these six pieces click, everything else in this course is just detail on top of them.
 
 ## The restaurant analogy

@@ -1,5 +1,31 @@
 # 8. DTOs and Interfaces
 
+## Prerequisites, Required Tools & Installation Commands
+
+Before implementing DTOs with runtime validation, you need to install the validation libraries and use the CLI generator commands:
+
+### 1. Required Libraries
+To enable validation decorators (`@IsString()`, `@IsInt()`, etc.) and object transformation:
+```bash
+npm install class-validator class-transformer
+```
+- **`class-validator`**: Decorators like `@IsString()`, `@IsInt()`, `@IsNotEmpty()`, `@IsEmail()`.
+- **`class-transformer`**: Transforms plain JavaScript request objects into actual typed class instances.
+
+### 2. Nest CLI Generator Commands for DTOs and Interfaces
+You can scaffold DTO classes and interfaces directly using the Nest CLI:
+```bash
+# Generate a DTO class (e.g., CreateCustomerDto):
+nest generate class customer/dto/create-customer.dto --no-spec
+# Shorthand:
+nest g cl customer/dto/create-customer.dto --no-spec
+
+# Generate a TypeScript Interface (e.g., Customer):
+nest generate interface customer/interfaces/customer.interface
+# Shorthand:
+nest g it customer/interfaces/customer.interface
+```
+
 This note covers two closely related but distinct TypeScript concepts that this repo uses together: interfaces and DTOs (Data Transfer Objects).
 
 ## Interfaces: describing a shape, at compile time only

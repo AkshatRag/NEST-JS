@@ -1,5 +1,50 @@
 # 18. Request Lifecycle Recap
 
+## Prerequisites, Toolkit & Generator Commands Summary
+
+Here is the complete reference of tools, libraries, and CLI commands powering every stage of the request lifecycle:
+
+### 1. Complete Project Installation Commands
+```bash
+# Global CLI
+npm install -g @nestjs/cli
+
+# Core Runtime Framework & Reflection
+npm install @nestjs/core @nestjs/common @nestjs/platform-express reflect-metadata rxjs
+
+# Environment & Configuration (ConfigModule / ConfigService)
+npm install @nestjs/config
+
+# DTO Validation & Transformation (ValidationPipe)
+npm install class-validator class-transformer
+
+# Testing Tools (Jest, Supertest, TestingModule)
+npm install -D @nestjs/testing jest ts-jest supertest @types/jest @types/supertest
+
+# Tooling, Types & Linter
+npm install -D typescript ts-node tsconfig-paths @types/node @types/express eslint prettier
+```
+
+### 2. Nest CLI Generators for Each Lifecycle Layer
+```bash
+# Step 1: Middleware
+nest generate middleware middleware/logger
+
+# Step 2: Guards
+nest generate guard guards/auth
+nest generate guard guards/roles
+
+# Step 4: Pipes
+nest generate pipe common/pipes/uppercase
+
+# Step 5: Controllers & Services
+nest generate controller student
+nest generate service student
+
+# Step 8: Exception Filters
+nest generate filter filters/http-exception
+```
+
 You now know every individual piece. This note puts them back together in the exact order they run, using a single, concrete example request, and then gives you a table mapping every folder in `src` back to the note that explains it, so this file can double as a map of the whole project.
 
 ## The exact order things run, in a real NestJS app

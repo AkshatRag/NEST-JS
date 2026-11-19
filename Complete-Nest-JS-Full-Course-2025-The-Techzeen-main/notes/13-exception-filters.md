@@ -1,5 +1,27 @@
 # 13. Exception Filters
 
+## Prerequisites, Required Tools & Generator Commands
+
+Before writing custom exception filters, review the necessary packages and CLI generator commands:
+
+### 1. Required Packages & Type Definitions
+The `@Catch()` decorator, `ExceptionFilter` interface, `ArgumentsHost`, and HTTP exceptions (`HttpException`, `NotFoundException`, etc.) are provided by `@nestjs/common`. For typing Express `Request` and `Response`, `@types/express` is used:
+```bash
+# Core NestJS framework
+npm install @nestjs/common @nestjs/core
+
+# Express TypeScript type definitions
+npm install -D @types/express
+```
+
+### 2. Nest CLI Generator Command for Exception Filters
+To generate an exception filter file:
+```bash
+nest generate filter filters/http-exception
+# Shorthand:
+nest g f filters/http-exception --no-spec
+```
+
 ## The problem exception filters solve
 
 Without any special handling, if a piece of code inside a controller or service throws an error, the framework has to decide, on its own, what HTTP response to send back. NestJS actually already does something reasonable by default (it turns thrown `HttpException`s into a matching JSON error response), but you often want to control that shape yourself, for example to guarantee every single error response from your API has the exact same consistent structure (the same fields, in the same order, formatted the same way), no matter which part of the app threw the error. That is exactly what an exception filter is for: handling errors and exceptions in one centralized, consistent place, instead of scattering try/catch blocks with ad hoc response formatting all over your controllers.

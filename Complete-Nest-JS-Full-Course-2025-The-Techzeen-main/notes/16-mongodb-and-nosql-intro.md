@@ -1,5 +1,34 @@
 # 16. MongoDB and NoSQL Introduction
 
+## Prerequisites, Required Tools & Installation Commands
+
+When you are ready to connect a real MongoDB database to a NestJS application, here are the required packages, database installation options, and GUI management tools:
+
+### 1. Required Packages to Install
+To connect NestJS with MongoDB using the official Mongoose integration:
+```bash
+# Install NestJS Mongoose wrapper and the Mongoose ODM
+npm install @nestjs/mongoose mongoose
+
+# Install TypeScript type definitions (optional for dev)
+npm install -D @types/mongoose
+```
+
+### 2. MongoDB Database Server Setup Options
+You need a running MongoDB database instance. You can choose one of three options:
+- **Option A: Cloud (MongoDB Atlas - Recommended & Free)**:
+  Create a free cloud M0 cluster at [mongodb.com/atlas](https://www.mongodb.com/atlas) and get a connection URI (e.g. `mongodb+srv://<user>:<password>@cluster.mongodb.net/mycourse`).
+- **Option B: Local Docker Container**:
+  ```bash
+  docker run -d --name mongodb -p 27017:27017 -v mongo_data:/data/db mongo:latest
+  ```
+- **Option C: Local MongoDB Community Server**:
+  Download and install from [mongodb.com/try/download/community](https://www.mongodb.com/try/download/community).
+
+### 3. Recommended Tools for Database Inspection
+- **MongoDB Compass**: Official visual GUI tool to inspect collections, documents, indexes, and run queries.
+- **`mongosh` (MongoDB Shell)**: Command-line interface for MongoDB operations.
+
 ## An important honesty note before anything else
 
 Every other note in this folder ties a concept directly to real, working code inside `src`. This one is different: as of this snapshot of the repo, there is no actual MongoDB or Mongoose code anywhere in `src`. The `slides/MongoDB Introduction.pdf` deck covers the concept, and this project already stores everything (students, customers, products, categories) in plain in-memory arrays sitting directly inside services, for example `private students = [...]` in `src/student/student.service.ts`, or the connection status simulated with a boolean flag in `src/database/database.service.ts` (see [14-lifecycle-events.md](14-lifecycle-events.md)). This note explains the concept from the slides honestly, and then explains exactly what would need to be added to this project to make it real, without pretending code exists that does not. If a later version of this course repo adds real MongoDB integration, this is the note to come back and update with the real file paths.

@@ -1,5 +1,39 @@
 # 9. REST API and HTTP Methods
 
+## Prerequisites, Required Tools & CLI Commands
+
+Before testing and building RESTful APIs with various HTTP verbs, install the following tools and packages:
+
+### 1. Required Packages
+All HTTP routing decorators (`@Get`, `@Post`, `@Put`, `@Patch`, `@Delete`, `@Param`, `@Body`, `@Query`, `@HttpCode`) and HTTP exceptions (`NotFoundException`, `BadRequestException`) are provided by:
+```bash
+npm install @nestjs/common @nestjs/core
+```
+
+### 2. Scaffold a Full REST CRUD Resource with Nest CLI
+The Nest CLI has a dedicated command to scaffold an entire REST API resource (module, controller, service, entity, DTOs) in one command:
+```bash
+nest generate resource student
+# Shorthand:
+nest g res student
+```
+When prompted:
+- What transport layer do you use? **REST API**
+- Would you like to generate CRUD entry points? **Yes (Y)**
+
+### 3. API Testing Tools
+To test each HTTP method with payloads and parameters:
+- **Postman**: For crafting GET, POST, PUT, PATCH, DELETE requests.
+- **Thunder Client** (VS Code Extension): In-editor REST client.
+- **cURL**: Command-line HTTP tool:
+  ```bash
+  # GET example
+  curl -X GET http://localhost:3000/student
+
+  # POST example with JSON payload
+  curl -X POST http://localhost:3000/student -H "Content-Type: application/json" -d "{\"name\":\"Sara\",\"age\":22}"
+  ```
+
 ## What an API is, in the most basic terms
 
 API stands for Application Programming Interface. It is any defined way for two pieces of software to talk to each other. In a web backend context, the "API" is the set of URLs your server exposes, and the rules for what you can send to them and what you get back. Your frontend (a website or mobile app) is the client, and it talks to your NestJS app over HTTP using that API.

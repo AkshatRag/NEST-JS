@@ -1,5 +1,34 @@
 # 6. Services and Providers
 
+## Prerequisites, Required Tools & Generator Commands
+
+Before creating and using services and providers, ensure the necessary tooling and packages are ready:
+
+### 1. Required Packages
+The `@Injectable()` decorator and dependency injection tokens live inside:
+```bash
+npm install @nestjs/common @nestjs/core reflect-metadata
+```
+
+### 2. Nest CLI Service Generation Commands
+To generate a service and automatically register it in the module's `providers` array:
+```bash
+# Generate services used in this project:
+nest generate service student
+nest generate service product
+nest generate service category
+nest generate service customer
+nest generate service employee
+nest generate service database
+nest generate service ev
+
+# Shorthand syntax:
+nest g s <service-name>
+
+# Generate a service without a unit test file:
+nest g s <service-name> --no-spec
+```
+
 ## What a service is
 
 A service is a plain TypeScript class whose job is to hold logic: fetching data, running calculations, applying rules, talking to a database. The slide deck in `slides/Services in Nest JS.pdf` defines it exactly this way: "a TypeScript class with logic like calculations, data access, etc, used to write business logic in a clean and reusable way."

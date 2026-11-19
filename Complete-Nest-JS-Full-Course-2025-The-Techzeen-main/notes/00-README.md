@@ -1,5 +1,55 @@
 # NestJS Course Notes — Study Guide
 
+## Prerequisites, Required Tools & Global Setup
+
+Before running or experimenting with the code in these notes, ensure you have the required runtime, CLI tools, and project dependencies installed on your system.
+
+### 1. System Requirements & Global Tools
+- **Node.js** (v18.x or v20+ LTS recommended) and **npm** (bundled with Node.js):
+  Verify versions:
+  ```bash
+  node -v
+  npm -v
+  ```
+- **NestJS CLI** (Command Line Interface for scaffolding and generating resources):
+  ```bash
+  npm install -g @nestjs/cli
+  ```
+  Verify installation:
+  ```bash
+  nest --version
+  ```
+- **API Testing Tools**: Postman, Thunder Client (VS Code extension), Insomnia, or cURL.
+
+### 2. Project Installation Commands
+To set up and run this course project locally:
+```bash
+# Clone the repository and navigate into the project directory
+cd Complete-Nest-JS-Full-Course-2025-The-Techzeen-main
+
+# Install all runtime dependencies and developer tooling
+npm install
+```
+
+### 3. Core Libraries & Dependencies Used in This Course
+If you were building this project from scratch, here are the installation commands for each library used across these notes:
+- **Core Framework & Runtime**:
+  ```bash
+  npm install @nestjs/core @nestjs/common @nestjs/platform-express reflect-metadata rxjs
+  ```
+- **Environment & Configuration**:
+  ```bash
+  npm install @nestjs/config
+  ```
+- **Validation & Transformation**:
+  ```bash
+  npm install class-validator class-transformer
+  ```
+- **Development & Testing Tools**:
+  ```bash
+  npm install -D @nestjs/cli @nestjs/schematics @nestjs/testing typescript ts-node jest ts-jest supertest @types/node @types/express @types/jest @types/supertest eslint prettier
+  ```
+
 This folder holds a full set of topic by topic notes built from two sources in this repo: the slide decks inside the `slides` folder, and the actual working code inside `src`. Every concept explained here points back to a real file in this project so you can open the code side by side with the note and see the idea in action instead of memorizing it in the abstract.
 
 You are a beginner in NestJS and backend development, so every file is written assuming no prior backend knowledge. Each note explains what the concept is, why it exists, how the syntax works piece by piece, and how it connects to the rest of the request lifecycle. Code blocks are pulled directly from this project unless stated otherwise.

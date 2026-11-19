@@ -1,5 +1,30 @@
 # 10. Validation and Pipes
 
+## Prerequisites, Required Tools & Installation Commands
+
+Before implementing validation and pipes, install the necessary libraries and review the CLI generator commands:
+
+### 1. Required Libraries to Install
+To use `ValidationPipe` with automatic schema enforcement and validation decorators, install:
+```bash
+npm install class-validator class-transformer
+```
+- **`class-validator`**: Provides `@IsString()`, `@IsInt()`, `@IsEmail()`, `@IsBoolean()`, `@Min()`, `@Max()`, etc.
+- **`class-transformer`**: Converts plain request JSON objects into class instances so decorators can be evaluated.
+
+Built-in pipes (`ValidationPipe`, `ParseIntPipe`, `ParseBoolPipe`, `ParseUUIDPipe`) and the `PipeTransform` interface are provided by default in:
+```bash
+npm install @nestjs/common
+```
+
+### 2. Nest CLI Generator Command for Custom Pipes
+To generate a custom pipe file (like the `UppercasePipe` in this repo):
+```bash
+nest generate pipe common/pipes/uppercase
+# Shorthand:
+nest g pi common/pipes/uppercase --no-spec
+```
+
 ## What a pipe is and where it sits in the request flow
 
 A pipe is a class that runs right before a value reaches the parameter of a route handler (a controller method). A pipe can do one of two things: transform the incoming value into a different shape, or validate the incoming value and throw an error if it does not meet some rule (or both at once). The slide deck's phrasing: "A Pipe runs before the data hits the route handler." Pipes are the mechanism that sits between "raw data just arrived over HTTP" and "clean, trustworthy data that the controller method actually receives as an argument."

@@ -1,5 +1,33 @@
 # 15. Environment Variables and Config
 
+## Prerequisites, Required Tools & Installation Commands
+
+Before managing configuration and `.env` files in NestJS, install the official config package and review the relevant CLI commands:
+
+### 1. Required Libraries to Install
+Install the official NestJS configuration module:
+```bash
+npm install @nestjs/config
+```
+*(Under the hood, `@nestjs/config` uses `dotenv` to parse `.env` files and `dotenv-expand` to expand variables).*
+
+### 2. Optional Environment Validation Libraries
+In production apps, you can validate that all required environment variables are present on startup using `joi`:
+```bash
+npm install joi
+npm install -D @types/joi
+```
+
+### 3. Nest CLI Generator Command
+To generate a service that reads environment variables (such as `EvService` in this repo):
+```bash
+nest generate service ev
+# Shorthand:
+nest g s ev --no-spec
+
+nest generate controller ev --no-spec
+```
+
 ## What an environment variable is, and why hardcoding values is a problem
 
 An environment variable is a named value that lives outside your code, in the environment the process is running in, rather than being written directly into a source file. The slide deck's definition: "used to store values that change depending on the environment (development, production, testing), like database URLs, API keys, secrets, etc."

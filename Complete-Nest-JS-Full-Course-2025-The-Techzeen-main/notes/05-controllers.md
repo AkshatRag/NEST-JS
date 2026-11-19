@@ -1,5 +1,38 @@
 # 5. Controllers
 
+## Prerequisites, Required Tools & Generator Commands
+
+Before working with controllers and testing routes, set up the following tools and packages:
+
+### 1. Required Packages
+All controller decorators (`@Controller`, `@Get`, `@Post`, `@Put`, `@Patch`, `@Delete`, `@Param`, `@Body`, `@Query`, `@UseFilters`, `@UseGuards`) are part of NestJS common:
+```bash
+npm install @nestjs/common @nestjs/core
+```
+
+### 2. Nest CLI Controller Generation Commands
+To generate a controller file and automatically register it in the appropriate module:
+```bash
+# Generate controllers used in this project:
+nest generate controller student
+nest generate controller product
+nest generate controller category
+nest generate controller customer
+nest generate controller employee
+
+# Shorthand syntax:
+nest g co <controller-name>
+
+# To generate a controller without a test file (.spec.ts):
+nest g co <controller-name> --no-spec
+```
+
+### 3. API Testing Tools
+To test your controller endpoints with HTTP verbs (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`):
+- **Postman**: Desktop application for executing HTTP requests.
+- **Thunder Client**: Lightweight VS Code extension for running API requests directly in the editor.
+- **cURL**: Command line HTTP client.
+
 ## What a controller's job is, and is not
 
 A controller's only job is to receive an HTTP request and return a response, delegating any real work to a service. It should not contain business logic, calculations, or data storage. If you find yourself writing an `if` statement that checks business rules directly inside a controller method, that logic almost always belongs in a service instead.

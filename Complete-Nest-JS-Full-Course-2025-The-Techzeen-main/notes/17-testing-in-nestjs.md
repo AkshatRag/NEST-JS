@@ -1,5 +1,41 @@
 # 17. Testing in NestJS
 
+## Prerequisites, Required Tools & Testing Commands
+
+Before running or writing tests in NestJS, ensure the testing packages and dev dependencies are installed:
+
+### 1. Required Testing Libraries & Dev Dependencies
+To run unit and end-to-end tests with Jest and Supertest:
+```bash
+# Testing utilities provided by NestJS
+npm install -D @nestjs/testing
+
+# Jest test runner and TypeScript preprocessor
+npm install -D jest ts-jest @types/jest
+
+# Supertest for simulating HTTP requests in e2e tests
+npm install -D supertest @types/supertest
+```
+
+### 2. Commands to Execute Tests
+Use the npm scripts defined in `package.json`:
+```bash
+# Run all unit tests (*.spec.ts):
+npm run test
+
+# Run unit tests in watch mode (auto re-runs tests whenever you edit a file):
+npm run test:watch
+
+# Run tests and generate code coverage report:
+npm run test:cov
+
+# Run single test file:
+npm test -- src/product/product.service.spec.ts
+
+# Run end-to-end (e2e) tests (test/jest-e2e.json):
+npm run test:e2e
+```
+
 ## The two kinds of tests in this repo, and where each one lives
 
 This project uses Jest (configured in the `jest` block of `package.json`) as its test runner. There are two distinct categories of test files here, and they answer two different questions.

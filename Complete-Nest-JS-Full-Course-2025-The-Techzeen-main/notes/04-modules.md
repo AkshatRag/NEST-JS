@@ -1,5 +1,35 @@
 # 4. Modules
 
+## Prerequisites, Required Tools & Generator Commands
+
+Before working with modules, make sure you have the CLI and libraries set up.
+
+### 1. Required Libraries
+The `@Module()` decorator, `NestModule` interface, and `MiddlewareConsumer` are all provided by:
+```bash
+npm install @nestjs/common @nestjs/core
+```
+For external modules like `ConfigModule` seen in `AppModule`:
+```bash
+npm install @nestjs/config
+```
+
+### 2. Nest CLI Module Generation Commands
+You can generate feature modules instantly with the Nest CLI, which automatically creates the folder, creates `<name>.module.ts`, and registers the new module inside `app.module.ts`:
+```bash
+# Generate specific feature modules used in this repo:
+nest generate module category
+nest generate module customer
+nest generate module employee
+nest generate module student
+
+# Shorthand syntax:
+nest g mo <module-name>
+
+# Generate module without creating a test spec file:
+nest g mo <module-name> --no-spec
+```
+
 ## What a module actually is, at the code level
 
 A module is a plain TypeScript class with an empty body, decorated with `@Module()`. All of the real information lives inside the object you pass to that decorator. Here is the simplest possible example from this repo, `src/employee/employee.module.ts`:
