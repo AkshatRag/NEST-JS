@@ -26,7 +26,12 @@ export class DomainModule {}
 6. [06-domain-detail-refresh-and-rate-limiting.md](06-domain-detail-refresh-and-rate-limiting.md), covering the domain list a user actually owns, and the specific `refresh_domain` route that `main.ts` rate limits more tightly than almost anything else in the API.
 7. [07-domain-tenure-ownership-history.md](07-domain-tenure-ownership-history.md), covering a smaller, event driven system that tracks exactly when a user first came to own a domain, built for provenance and history rather than for the checkout flow.
 8. [08-domain-favorites-search-log-secondary-pieces.md](08-domain-favorites-search-log-secondary-pieces.md), covering the smaller, simpler pieces of this folder, favorites, search logging, the freename stub controller, and the static TLD list, together and briefly since none of them carry the weight the earlier files do.
+9. [09-domain-keys-namehash-identity.md](09-domain-keys-namehash-identity.md), new in the late October 2026 update, covering the `domain_key` column (an EIP 137 namehash of the full name) that replaced `token_id` as the way the app identifies a domain, plus its validation pipe, backfill script and read only verification script.
 
 ## The one sentence version, if you read nothing else
 
 A user searches a name, this module asks whichever blockchain or registrar actually issues that top level domain whether it is free, the user pays through Stripe or their own crypto wallet, this module writes a pending order and a pending mint record into Postgres, hands the actual minting transaction off to a chain specific integration module, and once that transaction confirms, writes the real owner address and blockchain explorer link back onto the domain record, at which point the user owns something that is really a token on a blockchain, not a row in a registrar's private database the way a GoDaddy domain is.
+
+## Update from the late October 2026 uat pull
+
+Between `dc1ba3e8` and `9fafee5f` this folder gained an eighth registered sub module, `DomainSearchStreamModule` (commit `107ebfcf`), so `DomainModule` now imports `[DomainSearchModule, DomainSearchStreamModule, DomainSearchLogModule, DomainDetailModule, DomainOrderModule, DomainProviderAndTldsModule, DomainFavoriteModule, DomainTenureModule]`. It is an experimental Server Sent Events version of the suggestion search, covered in the update to note 02. The other big change is the namehash domain key in the new note 09, which also touches notes 01, 06 and 07. Note 06 also gained a super admin only resync endpoint.

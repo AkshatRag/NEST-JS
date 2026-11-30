@@ -86,3 +86,23 @@ Because its constructor takes the enum itself as an argument, one single pipe cl
 `AdminRole` (`SUPER_ADMIN`, `ADMIN`, `MARKETING`) is the plain string enum backing the role checks `SuperAdminAccessGuard` and friends perform, and its own comment is a useful, honest note about consistency, "`SuperAdminAccessGuard` checks its two roles as inline literals and is left untouched; new guards ... should reference this enum instead of introducing more hardcoded literals," an explicit acknowledgment that an older guard still hardcodes its role strings rather than importing this enum, while newer guards are expected to do better. `DomainOrderStatus` and `MintStatus` describe the lifecycle states an order or an on chain mint can be in, `Pending`, `Processing`, `Completed`, `Cancelled` or `Failed`, `On_Hold`, which is directly useful context for reading `TasksService`'s domain expiry and mint status jobs from note 05. `CompanyInfo` holds the platform's own registered legal name and address, "Endless Domains Ltd." and its Hong Kong registered address, presumably used somewhere a legal footer needs to print the company's real registered details rather than its consumer facing brand name.
 
 `domainProviderList` (`static-data/domain-provider-list.ts`) is a small, plain array pairing four of the `DomainProvider` enum values together, `Bonfida`, Unstoppable Domains, ENS, and Tezos, worth noticing as an incomplete looking subset of the full `DomainProvider` enum rather than every provider the platform actually supports, presumably a seed list or default set for some narrower purpose rather than the canonical list of everything the platform integrates with.
+
+## Update from the late October 2026 uat pull
+
+Two new shared building blocks sit next to the ones above.
+
+`ParseDomainKeyPipe` (`src/@core/validation-pipes/domain-key.pipe.ts`, commit `764cf04e`) is a second hand written pipe in the same folder as `EnumValidationPipe`. It is even simpler: it tests the value against `/^[0-9]{1,78}$/` and either returns it unchanged or throws `BadRequestException`. It is used on `primaryDomainId` route and query parameters in the GM and reputation controllers, while body DTOs reach the same rule with `@Matches(DOMAIN_KEY_PATTERN, ...)`. That split is a good rule of thumb: class validator decorators for bodies, a pipe for single parameters. Background in [../04-domain-core-product/09-domain-keys-namehash-identity.md](../04-domain-core-product/09-domain-keys-namehash-identity.md).
+
+`SuperAdminOnlyGuard` (`src/@core/common/guards/super-admin-only.guard.ts`, commit `2f51f97b`) shows a neat way to narrow an existing guard without copying it. `SuperAdminAccessGuard` gained a `protected isAllowedRole(role)` method (admitting `superAdmin` and `Admin`), and the new class just extends it and overrides that one method to admit `superAdmin` only:
+
+```ts
+@Injectable()
+export class SuperAdminOnlyGuard extends SuperAdminAccessGuard {
+    constructor(configService: ConfigService) { super(configService); }
+    protected isAllowedRole(role: string): boolean {
+        return role === 'superAdmin';
+    }
+}
+```
+
+Its comment names its intended uses, "poller cursor rewind, domain resync with removals". The domain resync endpoint is in [../04-domain-core-product/06-domain-detail-refresh-and-rate-limiting.md](../04-domain-core-product/06-domain-detail-refresh-and-rate-limiting.md). The base guard's behaviour for existing routes is unchanged.

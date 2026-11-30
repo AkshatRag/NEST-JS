@@ -142,3 +142,32 @@ this.storeDomainSearchLog(domainSearchDto, availability, false).catch(err =>
 ```
 
 This call is deliberately not awaited, it fires, and whatever happens to it happens in the background, with a `.catch` purely so a logging failure cannot surface as an unhandled promise rejection. Every single search, successful or not, writes a row into `tbl_domain_search_log` (covered in the last note in this cluster), which is what eventually powers the analytics endpoints under `domain/search/analytics`, `searched_names`, and `searched_tld`, letting the business see, across every visitor and every anonymous search, which names and which TLDs people are actually typing.
+
+## Update from the late October 2026 uat pull
+
+The `POST suggestion` endpoint described above is unchanged, but commit `107ebfcf` (5 October 2026) added a streaming copy of it in a new sub module, `src/components/domain/domain-search-stream/`. The problem it solves is visible in the `Promise.allSettled` excerpt above: the response cannot return until the slowest of the eleven providers settles, and Freename, which checks eight TLDs with two calls each, is usually that slowest one. The stream sends each provider's answer the moment it arrives.
+
+```ts
+// src/components/domain/domain-search-stream/domain-search-stream.controller.ts
+@ApiTags('domain/search-stream')
+@Controller('domain/search-stream')
+export class DomainSearchStreamController {
+    @Sse('suggestion')
+    // Stops nginx style proxies from buffering the stream until it closes.
+    @Header('X-Accel-Buffering', 'no')
+    @Header('Cache-Control', 'no-cache, no-transform')
+    public suggestion(@Query() domainSearchDto: DomainSearchDto): Observable<MessageEvent> {
+        return this.domainSearchStreamService.stream(domainSearchDto);
+    }
+}
+```
+
+So the route is `GET /api/v1/domain/search-stream/suggestion?domainName=...&tld=...`. It is a GET because, as the comment says, the browser `EventSource` API cannot send a body. `@Sse` is NestJS's built in Server Sent Events support: you return an RxJS `Observable`, and every value you push becomes one `event:` and `data:` frame on a long lived HTTP response. If you have used WebSockets, SSE is the simpler one way cousin: server to client only, plain HTTP, and the browser reconnects on its own.
+
+`DomainSearchStreamService.stream` (`domain-search-stream.service.ts` lines 59 to 104) emits a fixed sequence of named events: `start` with the provider list, one `provider` event per provider carrying `{ provider, status: 'ok' | 'timeout' | 'error', results, similar, durationMs, cached }`, a `ping` every 10 seconds to keep load balancers from closing an idle connection, and finally `done` with a `reason` (`all_providers_settled` or `max_stream_time`) and the list of providers that never answered. Every provider gets its own timeout (12 seconds, Freename 22 seconds), and the whole stream is capped at 25 seconds. On the frontend you listen with `new EventSource(url)` and `addEventListener('provider', ...)` rather than `onmessage`, because the events are named.
+
+Three design details worth knowing. It reuses the existing `DomainSearchService` through `@Inject('DomainSearchServiceInterface')` typed as `any`, and calls its private methods (`getENSDomainSearchResult`, `filterSuggestion`, and so on) by name, which the class comment admits is a deliberate shortcut so the original service stays untouched; a rename in `DomainSearchService` would break this at runtime, not at compile time. It does not use the hand rolled cache described above at all (`cached` is always `false`), but it does share in flight calls: a `Map` keyed by `provider:name` means two people searching the same name at the same moment trigger one call per provider, and the entry is deleted as soon as it settles, so a failure is never remembered. And Freename goes through a new `FreenameStreamService` clone instead of `FreenameIntegrationService`, covered in [../06-chain-and-registrar-integrations/02-freename-three-modules-one-registrar.md](../06-chain-and-registrar-integrations/02-freename-three-modules-one-registrar.md).
+
+Things to be careful about. The route has no guard and is not in the `main.ts` rate limiter list, and `ThrottlerModule` is not applied globally (root note 02 explains why), so each anonymous GET fans out to roughly 27 outbound provider calls and holds a connection open for up to 25 seconds. The search log call at line 121 passes `false` for availability on every search, so these searches are logged as unavailable regardless of the result. `domain-search-stream.service.spec.ts` has ten tests, including slow Freename ordering, timeouts, in flight sharing and client disconnect. Commit `9a2b2530` also accidentally committed a personal `.claude.code-workspace` file into this folder; `d3bffe1d` deleted it and added `*.code-workspace` to `.gitignore`.
+
+One indirect change affects the ENS premium pricing above. `getRentPriceUsd` now skips CoinGecko entirely unless `NODE_ENV` is `production`, and on any CoinGecko failure it uses the last good rate fetched in the same process, or a static `2221.79` USD per ETH. So on a developer machine the "live" ENS price is always converted at that static rate. Details in [../06-chain-and-registrar-integrations/04-onchain-write-and-renewal-flows.md](../06-chain-and-registrar-integrations/04-onchain-write-and-renewal-flows.md).

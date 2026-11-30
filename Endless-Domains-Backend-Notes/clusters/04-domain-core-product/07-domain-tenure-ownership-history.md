@@ -85,3 +85,26 @@ This is a real, previously hit operational issue, Alchemy gates the asset transf
 ## Why this exists as its own, separate, delayed pipeline
 
 The honest reason this whole system is built as two chained events rather than one synchronous call inside `refreshDomainDetailData` is cost and latency. The refresh endpoint already makes six or seven blockchain API calls per user, as the previous note describes in detail, and is already rate limited specifically because of that cost. Adding a full transfer history lookup per chain on top of that, synchronously, on every single refresh, would make an already expensive endpoint dramatically more expensive and slower for no benefit the user would notice in the moment. Splitting it into a fire and forget background event means the user gets their updated domain list back immediately with a reasonable best guess date, while the more expensive, more accurate verification happens quietly afterward and simply updates the record once it is done.
+
+## Update from the late October 2026 uat pull
+
+The entity excerpt above is missing two things that commit `764cf04e` added: an `idx_domain_tenure_domain_key` index and a nullable `domain_key` column, the namehash identity explained in [09-domain-keys-namehash-identity.md](09-domain-keys-namehash-identity.md). (The real entity also has `idx_domain_tenure_user_id` and `idx_domain_tenure_domain_provider`, which the excerpt above omits.)
+
+`upsertTenureRecords` in `src/components/domain/domain-tenure/domain-tenure.repo.ts` now computes `domain_key: computeDomainKey(d.domainName)` for every record. There is a subtle problem it has to solve, and the comment explains it well. The first step is an insert with `ON CONFLICT DO NOTHING`, so a tenure row that already existed would never receive the new key. So a third step was added (line 79 onwards) that updates only `domain_key` on matching rows:
+
+```ts
+// src/components/domain/domain-tenure/domain-tenure.repo.ts (step 3)
+UPDATE tbl_domain_tenure AS t
+SET domain_key = v."domainKey",
+    "lastChangedDateTime" = NOW()
+FROM unnest($1::text[], $2::text[], $3::text[], $4::text[])
+    AS v("domainName", "domainProvider", "userId", "domainKey")
+WHERE t."domainName" = v."domainName"
+  AND t."domainProvider" = v."domainProvider"
+  AND t."userId" = v."userId"
+  AND t.domain_key IS DISTINCT FROM v."domainKey"
+```
+
+`firstSeenAt`, `isOnChainDateVerified` and the owner columns are left alone, which matters because those are exactly the values the enrichment pipeline above works hard to get right. `IS DISTINCT FROM` is the null safe version of `<>`, so rows that already have the right key are not rewritten. Names that cannot be keyed are logged once as a warning. All of this sits inside the existing `try/catch` that only logs, so a failure here never breaks the refresh.
+
+`findByTokenIdAndUserId` became `findByDomainKeyAndUserId`, which now also filters `isDeleted: false`. Its only caller is the reputation domain score service, which uses it to read how long a user has held their primary domain.

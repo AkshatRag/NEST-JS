@@ -50,3 +50,21 @@ The IPFS hash that comes back is this company's real, load bearing content addre
 ## Where to go next
 
 [09-listener-what-it-really-is.md](09-listener-what-it-really-is.md) closes this cluster with the one finding in it that most contradicts a first guess based on a folder's name alone, and shows the evidence for what `listener` actually turned out to be once its code was actually read.
+
+## Update from the late October 2026 uat pull
+
+Commit `107ebfcf` (5 October 2026) changed three of the per chain services described above.
+
+`EnsWeb3Service`, `ARBWeb3Service` and `BNBWeb3Service` now each keep a single `web3Client` field and build it on the first `connectWeb3()` call, instead of constructing a new `Web3` on every availability check. For ENS this also fixed a real leak, since it used to open a new websocket per call and never close it; it now uses an `HttpProvider` with a 15 second timeout, derived from the `wss` `INFURA_URL` by `toHttpRpcUrl`. The full explanation and the regression tests are in the update to [02-web3js-and-ethersjs-two-libraries-one-job.md](02-web3js-and-ethersjs-two-libraries-one-job.md).
+
+`ARBWeb3Service.getMetaData` also had a quiet security problem removed:
+
+```ts
+// before (src/components/web3/arb-web3/arb-web3.service.ts)
+const agent = new https.Agent({ rejectUnauthorized: false });
+const axiosResponse = await httpClient.get(url, { httpsAgent: agent });
+// after (line 41)
+const axiosResponse = await httpClient.get(url);
+```
+
+`rejectUnauthorized: false` tells Node to accept any TLS certificate, including an expired, self signed or attacker supplied one, which turns HTTPS into unauthenticated encryption and makes the metadata response trivially spoofable by anyone in the network path. Removing it means a bad certificate now fails the call instead, which the existing `catch` logs. If you ever see that option in code, treat it as a bug unless there is a written reason next to it. A search of `src` at `9fafee5f` finds it in only two places, the new `backfill-domain-keys.ts` and `verify-domain-keys.ts` scripts, where it is passed to the Postgres client when `POSTGRES_SSL=true`; that is a common shortcut for managed databases with their own certificate authority, but it has the same weakness for a script you point at production.

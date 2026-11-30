@@ -32,12 +32,51 @@ Then go into whichever business area interests you most, inside the `clusters` f
 15. [clusters/09-events-and-webhooks](clusters/09-events-and-webhooks/00-README.md), this app's internal event system versus the external webhooks it receives from payment providers, and how well each one actually verifies its sender.
 16. [clusters/10-ai-and-infra-utilities](clusters/10-ai-and-infra-utilities/00-README.md), a real, safely guarded Claude powered domain name suggestion feature, plus the shared utilities every other cluster quietly depends on.
 17. [clusters/11-payment-gateway-integrations](clusters/11-payment-gateway-integrations/00-README.md), Stripe, Coingate, and Cryptomus, and a direct comparison of how card payments and crypto payments actually get confirmed differently.
+18. [clusters/12-marketplace-v2](clusters/12-marketplace-v2/00-README.md), new in the October 2026 update, the rebuilt secondary marketplace: wallet proof carried inside the JWT, Seaport style signed orders on Polygon paid in USDT, an on chain event poller, cursor pagination, an OpenSea market data pipeline, the ethers v6 migration, and the much larger test suite. Read clusters 03 and 05 before this one.
 
 Finish with the two closing files, written after every cluster above was complete, tying the whole thing together.
 
-18. [07-security-and-quality-findings-index.md](07-security-and-quality-findings-index.md), every real bug, gap, and inconsistency found across all eleven clusters, collected into one ranked list.
-19. [08-frontend-to-fullstack-roadmap.md](08-frontend-to-fullstack-roadmap.md), what to actually do next with everything you just read.
+19. [07-security-and-quality-findings-index.md](07-security-and-quality-findings-index.md), every real bug, gap, and inconsistency found across all twelve clusters, collected into one ranked list.
+20. [08-frontend-to-fullstack-roadmap.md](08-frontend-to-fullstack-roadmap.md), what to actually do next with everything you just read.
 
 ## A note on how this folder was built
 
 Eleven separate business domains this large could not be read carefully by one person, or one AI session, in a single continuous pass without either running out of time or losing depth. So this analysis was done by splitting the roughly ninety feature modules into eleven themed clusters and having each one read completely and independently, in parallel, the same way a real engineering team divides up a large onboarding or audit task among several people rather than one person trying to read everything alone. The six root level files and the two closing files were written directly, by hand, tying everything together once every cluster's findings were in. If you notice two cluster notes describing a shared piece of code slightly differently, that is worth treating as a real signal worth double checking against the actual source, not as a mistake to silently ignore, exactly the same instinct this whole folder is trying to teach.
+
+## Update history, and how this folder stays in sync
+
+The original notes were written on 10 September 2026 against commit `a131b429` on `uat` (the merge of pull request #943, `feat/t49-b02-jwt-wallet`). They were brought up to date on 2 October 2026 against `uat` merge commit `dc1ba3e8` (pull request #968, `feature/open-sea-api-integration`). That covers forty five commits, 219 changed files, and roughly 19,600 added lines. As before, the codebase itself was only read during this update, never modified, checked out, or run.
+
+Here is what that update changed in this folder, so you know which notes to reread if you had already studied the earlier version.
+
+The biggest change by far is the new [clusters/12-marketplace-v2](clusters/12-marketplace-v2/00-README.md), thirteen files covering the brand new `src/components/marketplacev2` module, about seventeen thousand of those new lines on its own. It adds six new database tables, more than thirty five new endpoints, two new `setInterval` style background loops (the event poller and the listing expiry sweep), four new `@Cron` market data jobs, and more than twenty new configuration keys in the AWS secret.
+
+Second, `ethers` moved from v5 to v6 across the whole backend (commits `71fd2fec` and `26b1f0e4`), which changed the code in every blockchain related note. The affected notes in clusters 01, 03, 05 and 06 have corrected code excerpts, and [clusters/12-marketplace-v2/12-ethers-v6-migration-and-the-new-test-suite.md](clusters/12-marketplace-v2/12-ethers-v6-migration-and-the-new-test-suite.md) has a translation table.
+
+Third, `CronModule` is now commented out in `app.module.ts` (commit `836d5f89`), so the legacy scheduled jobs it owned no longer run on `uat`. The [cron note in cluster 10](clusters/10-ai-and-infra-utilities/05-cron-scheduled-jobs.md) lists exactly which ones.
+
+Fourth, the access token now carries optional `walletAddress` and `walletVerifiedAt` claims, refresh forwards them, and wallet login rotates its nonce. The auth notes in [cluster 01](clusters/01-auth-and-identity/00-README.md) were corrected for this.
+
+Fifth, the test suite roughly doubled. The repository had 86 `*.spec.ts` files and about 594 test cases at `a131b429`, and it now has 148 spec files and about 1,280 test cases. Fifty of the new spec files are inside marketplace v2, and the rest are spread across auth, web3 auth, deployment verification, contract deployment, NFT collections, renewals, GM check in, and recent domains. None of them run automatically yet: neither CodeBuild nor the husky hooks call Jest.
+
+Sixth, the actual stack on `uat` is NestJS 10, TypeORM 0.3 and ethers 6. The project `CLAUDE.md` still lists older versions, and still says there are no spec files at all, so trust the code (and these notes) over that file.
+
+Every existing note that was edited ends with a section titled "Update from the October 2026 uat pull" describing exactly what changed, so you can jump straight to it. Root files 01 through 09 were all updated in the same way, and 02 also corrects an older mistake about rate limiting.
+
+### Second update, 26 October 2026
+
+The notes were brought forward again, from `dc1ba3e8` to `uat` merge commit `9fafee5f` (pull request #993, 22 October 2026): forty two commits, 234 changed files, roughly 12,500 added lines, 74 of the changed files being specs. The repository now has 193 spec files and roughly 1,700 test cases. As before, the codebase was only read.
+
+What changed in this folder:
+
+1. **Three new notes in cluster 12**: [13, the history API](clusters/12-marketplace-v2/13-the-history-api.md), [14, marketplace v2 email notifications](clusters/12-marketplace-v2/14-marketplace-v2-email-notifications.md) and [15, the marketplace v2 admin APIs](clusters/12-marketplace-v2/15-marketplace-v2-admin-apis.md).
+2. **One new note in cluster 04**: [09, domain keys](clusters/04-domain-core-product/09-domain-keys-namehash-identity.md), the namehash based `domain_key` that now identifies a domain because alice.eth, alice.bnb and alice.arb can share a token id.
+3. **`CronModule` is back on** (commit `107ebfcf`), which reverses the third point of the first update above. The cron note in cluster 10 and root files 02 and 07 are corrected.
+4. **Any domain now counts for reputation, GM check in and perks.** The .og only guard became `DomainHolderGuard`. Clusters 02 and 08 are corrected.
+5. **New admin roles and guards** (`SuperAdminOnlyGuard`, and a marketing role through `MarketplaceInsightsGuard`), and new secret keys (`BNB_INFURA_URL`, `MARKET_DATA_ALLOW_LOCAL`), covered in root files 02 and 03.
+6. **Database**: a seventh v2 table for poller anomalies, a `domain_key` column, many new indexes and the first committed v2 migration, plus a worry that the deploy script may delete that migration before it runs. See root file 04.
+7. **New findings** are collected at the end of [07](07-security-and-quality-findings-index.md).
+
+Every note edited in this round ends with a section titled "Update from the late October 2026 uat pull".
+
+To update this folder again after a future pull, start from `9fafee5f`. Run `git log 9fafee5f..uat` and `git diff --stat 9fafee5f uat` in the real codebase to see what changed, then go through the notes that mention each changed file.

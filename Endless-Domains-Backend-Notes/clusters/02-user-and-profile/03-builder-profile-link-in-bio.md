@@ -1,4 +1,4 @@
-# 03. Builder Profile, a Link-in-Bio Page for a .og Domain
+# 03. Builder Profile, a Link-in-Bio Page for a Domain
 
 ## Confirming the hypothesis, from the actual routes
 
@@ -10,24 +10,24 @@ The idea going in was that `builder-profile` sounds like a public-facing profile
 @Controller('profile')
 export class BuilderProfileController {
     @Post()
-    @UseGuards(AccessTokenGuard, OgDomainGuard)
+    @UseGuards(AccessTokenGuard, DomainHolderGuard)
     async createProfile(@Req() req: Request, @Body() dto: CreateProfileDto) { ... }
 
     @Put()
-    @UseGuards(AccessTokenGuard, OgDomainGuard)
+    @UseGuards(AccessTokenGuard, DomainHolderGuard)
     async updateProfile(@Req() req: Request, @Body() dto: UpdateProfileDto) { ... }
 
     @Post('avatar')
-    @UseGuards(AccessTokenGuard, OgDomainGuard)
+    @UseGuards(AccessTokenGuard, DomainHolderGuard)
     @UseInterceptors(FileInterceptor('avatar'))
     async uploadAvatar(...) { ... }
 
     @Post('project')
-    @UseGuards(AccessTokenGuard, OgDomainGuard)
+    @UseGuards(AccessTokenGuard, DomainHolderGuard)
     async addProject(...) { ... }
 
     @Put('socials')
-    @UseGuards(AccessTokenGuard, OgDomainGuard)
+    @UseGuards(AccessTokenGuard, DomainHolderGuard)
     async upsertSocials(...) { ... }
 
     @Get(':domain')
@@ -36,7 +36,7 @@ export class BuilderProfileController {
 }
 ```
 
-Every write route requires `OgDomainGuard` on top of the normal `AccessTokenGuard`, and that guard (`src/components/reputation-gm-perk/guards/og-domain.guard.ts`) does exactly one thing, count how many `.og` domains the caller owns, and throw a 403 if that count is zero. So this feature is deliberately gated to people who own at least one `.og` domain, it isn't a general profile page available to every account, it's a perk tied to owning a specific product this company sells. And the read side, `GET /profile/:domain`, takes a domain name directly in the URL, `guru.og`, resolves it to whichever profile is bound to it, and serves it back, which is precisely the "visit someone's domain, see their page" shape of a link-in-bio product.
+Every write route requires `DomainHolderGuard` on top of the normal `AccessTokenGuard`, and that guard (`src/components/reputation-gm-perk/guards/domain-holder.guard.ts`) does exactly one thing, count how many non deleted domains the caller owns, of any TLD, and throw a 403 if that count is zero. So this feature is gated to people who own at least one domain, it isn't a general profile page available to every account. Until October 2026 the guard was `OgDomainGuard` in `og-domain.guard.ts`, it only counted `.og` domains, and the feature was a perk tied to owning that one product this company sells; commit `764cf04e` opened it to any domain, see the update section at the end. And the read side, `GET /profile/:domain`, takes a domain name directly in the URL, `guru.og`, resolves it to whichever profile is bound to it, and serves it back, which is precisely the "visit someone's domain, see their page" shape of a link-in-bio product.
 
 ## The entity, and the one-profile-per-domain rule
 
@@ -76,7 +76,7 @@ The unique constraint sits on `primaryDomainId`, not on `userId`, which is exact
 // so the unique constraint still allows any number of unbound rows.
 ```
 
-That's the same `NULL`-in-a-unique-column trick seen on `User.email` and `WalletAddressEntity.walletAddress`, reused here for a different reason, once a `.og` domain gets resold, the previous owner's profile row survives (nothing gets deleted), it just gets its `primaryDomainId` cleared to `null` and `isPublished` flipped to `false`, so the domain is free for the new owner to bind a fresh profile to. `skills` is a `jsonb` array with a raw SQL default (`'[]'`), a plain string array validated at the application layer, not by a Postgres check constraint or an enum type.
+That's the same `NULL`-in-a-unique-column trick seen on `User.email` and `WalletAddressEntity.walletAddress`, reused here for a different reason, once a domain gets resold, the previous owner's profile row survives (nothing gets deleted), it just gets its `primaryDomainId` cleared to `null` and `isPublished` flipped to `false`, so the domain is free for the new owner to bind a fresh profile to. `skills` is a `jsonb` array with a raw SQL default (`'[]'`), a plain string array validated at the application layer, not by a Postgres check constraint or an enum type.
 
 `BuilderProjectEntity` and `BuilderSocialEntity` hang off this same profile row. Projects are a genuine one-to-many, `profileId` has no unique constraint, so a builder can add as many project cards as they like. Socials is the opposite, `profileId` is `unique` on `BuilderSocialEntity`, meaning each profile has at most one socials row that gets upserted in place rather than a growing list.
 
@@ -92,7 +92,7 @@ async createProfile(userId: string, dto: CreateProfileDto): Promise<BuilderProfi
         throw new BadRequestException('No primary domain set for this user.');
     }
 
-    const domain = await this.domainBcRepo.findByTokenIdAndUserId(user.primaryDomainId, userId);
+    const domain = await this.domainBcRepo.findByDomainKeyAndUserId(user.primaryDomainId, userId);
     if (!domain) {
         throw new ForbiddenException('The provided primaryDomainId does not belong to your account.');
     }
@@ -109,7 +109,7 @@ async createProfile(userId: string, dto: CreateProfileDto): Promise<BuilderProfi
 }
 ```
 
-Notice this reads `user.primaryDomainId` off `tbl_user` itself, the column covered in the user note, it doesn't take a domain id from the request body at all. So creating a profile is really a two-step process from a user's point of view: first set a `.og` domain as your primary one (elsewhere in the app), then call this endpoint, which binds a fresh profile to whatever that pointer currently says. The `domainBcRepo.findByTokenIdAndUserId` call is a second, independent check that the caller actually still owns that domain right now, not just that the pointer exists, `OgDomainGuard` already proved the caller owns at least one `.og` domain, this proves it's specifically the one their `primaryDomainId` points to.
+Notice this reads `user.primaryDomainId` off `tbl_user` itself, the column covered in the user note, it doesn't take a domain id from the request body at all. So creating a profile is really a two-step process from a user's point of view: first set a domain as your primary one (through `POST /reputation/primary-domain`, covered in the loyalty cluster), then call this endpoint, which binds a fresh profile to whatever that pointer currently says. The `domainBcRepo.findByDomainKeyAndUserId` call (it was `findByTokenIdAndUserId` before October 2026) is a second, independent check that the caller actually still owns that domain right now, not just that the pointer exists, `DomainHolderGuard` already proved the caller owns at least one domain, this proves it's specifically the one their `primaryDomainId` points to.
 
 The soft-unbind branch here is exactly the resale scenario the entity comment describes, and it's directly covered by a test:
 
@@ -226,8 +226,18 @@ async getPublicProfile(domainName: string, callerUserId: string | null) {
         reputation,
         gmStreak,
         achievements: {
-            nftCollections: nftCollections.map((c) => ({ id: c.id, name: c.name, contractAddress: c.contractAddress, confirmedAt: c.lastChangedDateTime })),
-            contractDeployments: contractDeployments.map((d) => ({ id: d.id, name: d.configSnapshot?.name ?? null, contractAddress: d.contractAddress, confirmedAt: d.lastChangedDateTime })),
+            nftCollections: nftCollections.map((c) => ({
+                id: c.id, name: c.name, contractAddress: c.contractAddress,
+                slug: this.toOpenSeaSlug(c.name),                                   // new, late October 2026
+                openSeaUrl: this.buildOpenSeaCollectionUrl(c.name),                 // new, late October 2026
+                explorerUrl: getContractExplorerUrl(c.chainId, c.contractAddress),  // new, late October 2026
+                confirmedAt: c.lastChangedDateTime,
+            })),
+            contractDeployments: contractDeployments.map((d) => ({
+                id: d.id, name: d.configSnapshot?.name ?? null, contractAddress: d.contractAddress,
+                explorerUrl: getContractExplorerUrl(d.chainId, d.contractAddress),  // new, late October 2026
+                confirmedAt: d.lastChangedDateTime,
+            })),
         },
     };
 }
@@ -245,3 +255,30 @@ it('never imports or calls calculateTotalScore, the write-side scorer, from this
 ```
 
 That's an unusual kind of test, a static grep against the file's own text rather than a behavioral assertion, and it exists specifically to keep a public, read-only, potentially anonymous GET route from ever accidentally triggering an expensive or state-mutating recalculation as a side effect of someone just viewing a page.
+
+## Update from the late October 2026 uat pull
+
+This section covers `dc1ba3e8` to `9fafee5f` (22 October 2026). The excerpts above have been corrected in place. There are three changes.
+
+First, any domain now qualifies. Commit `764cf04e` replaced `OgDomainGuard` with `DomainHolderGuard` on all six owner routes (`POST /profile`, `PUT /profile`, `POST /profile/avatar`, `POST /profile/project`, `DELETE /profile/project/:id`, `PUT /profile/socials`), and the Swagger text dropped ".og" ("tied to their current primary domain", "Resolves a domain name to its builder profile"). The guard now counts every non deleted domain row the user owns, of any TLD. The guard code is in [the GM note's update section](../08-affiliate-and-loyalty/04-gm-daily-checkin-and-streaks.md).
+
+Second, `primaryDomainId` is now a domain key (the namehash of the full name as a decimal string) instead of a token id, for the reason explained in [the reputation note's update section](../08-affiliate-and-loyalty/05-reputation-scoring-system.md): `alice.eth`, `alice.bnb` and `alice.arb` share a token id but get three different keys. So `createProfile` checks ownership with `findByDomainKeyAndUserId`, and the public lookup by name now builds the key; the details are in the [next note's update section](04-builder-profile-ownership-and-admin.md).
+
+Third, the public profile's achievements gained links. Despite the commit messages saying "new parameters", no request parameters changed; these are new response fields. They went through three versions in two days: `bd232ac6` (19 October) added `slug` and a `tokenId` taken from the profile's own domain row, `ae619784` (19 October) added `explorerUrl` and an OpenSea asset link built from that token id, and `9f59ea8c` (20 October) dropped `tokenId` and the asset link (the comment it removed admitted the token id was "the domain's token_id ..., not a token minted from this contract", so the link pointed at the wrong NFT) in favour of a collection link built from the name. What ships now:
+
+```ts
+// src/components/builder-profile/services/builder-profile.service.ts (lines 171 to 182, 246 to 258)
+slug: this.toOpenSeaSlug(c.name),
+// Approximate: built from the name, so two collections with the same name share a link.
+openSeaUrl: this.buildOpenSeaCollectionUrl(c.name),
+// Exact: keyed by the contract address on the chain's block explorer.
+explorerUrl: getContractExplorerUrl(c.chainId, c.contractAddress),
+
+private toOpenSeaSlug(name: string): string {
+    return name.toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+}
+```
+
+`buildOpenSeaCollectionUrl` returns `https://opensea.io/collection/{slug}`, or `null` if the slug comes out empty. The code itself says this is a guess: OpenSea assigns its own slugs, and two collections with the same name (or a slug OpenSea already gave someone else) will produce a link to the wrong collection. Treat `openSeaUrl` as "probably right" in the UI. `explorerUrl` is the reliable one. It comes from a new shared helper, `src/@core/utils/contract-explorer.util.ts`, a hardcoded table from chain id to explorer site (Etherscan, Polygonscan, Arbiscan, Basescan, BscScan and about a dozen more) that its comment says mirrors the admin frontend's `blockExplorer.js`. It returns `{explorer}/address/{contractAddress}`, or `null` when the chain is not in the table or there is no address yet. Contract deployments get `explorerUrl` only, no OpenSea link. Commit `3b8fee47` (21 October) removed one entry, chain `4217`, which had been mapped to `https://tempo-mainnet.drpc.org`, an RPC endpoint rather than an explorer.
+
+The spec gained tests for these links ("builds the OpenSea collection link from the name and the explorer link from the contract", and a null case) and a new describe block for the key based public lookup.

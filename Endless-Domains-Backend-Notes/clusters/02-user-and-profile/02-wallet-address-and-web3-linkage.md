@@ -72,3 +72,17 @@ Every method that talks to the repository wraps its query in a `try/catch` that 
 `getNonceByWalletAddress` and `getNonceById` are what a wallet-login flow reads from before asking a user to sign a message, the nonce has to already exist in this table for the signature challenge to be meaningful. `updateNonce`, `updateNonceWithUserId`, and `updateNonceForEmailLogin` are the three different ways a fresh nonce gets written back after a login attempt, split across three near-duplicate methods depending on whether the caller already has a `userId`, only a wallet address, or is coming from an email-based flow instead of a wallet one. `addWalletIntoUserAccount` is what lets an already-logged-in user link an additional wallet to their existing account rather than creating a new one, and `checkSingleSolanaAddress` specifically guards against a user's Solana wallet silently changing underneath them, if a Solana wallet is already on file and the caller supplies a different address, it throws rather than overwriting it.
 
 None of this table's logic understands blockchain signatures, RPC calls, or on-chain state, it is deliberately just rows and lookups, that boundary is what makes it usable from both the auth side (who is this login attempt for) and the blockchain integration side (which address maps to this registrant) without either one having to import the other.
+
+## Update from the late October 2026 uat pull
+
+`WalletAddressEntity` gained one decorator in commit `e04edd3c`, and it is a good example of declaring an index you did not create through TypeORM:
+
+```ts
+// src/components/wallet-address/entity/wallet-address.entity.ts (lines 6 to 9)
+@Entity({ name: 'tbl_wallet_address' })
+// Sprint 14: LOWER("walletAddress") expression index, created by sql/sprint14-expression-indexes.js and not by this entity.
+// synchronize: false keeps the schema diff from dropping it on deploy. It is declared here so the diff can see it.
+@Index('idx_marketplacev2_wallet_address_lower', { synchronize: false })
+```
+
+The index itself is an expression index on `LOWER("walletAddress")`, which marketplace v2 uses for case insensitive address lookups. Because `run/deploy.sh` generates a migration by diffing entities against the live database on every deploy (root note 04), an index that exists in the database but not in any entity would be dropped as "extra" on the next deploy. Declaring it with `synchronize: false` tells the diff "this exists, leave it alone". I could not find a `sql/sprint14-expression-indexes.js` file in the repository at `9fafee5f`, so how the index is created is not visible from the code. No columns changed.
