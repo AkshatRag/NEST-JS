@@ -148,3 +148,67 @@ Provider: the general term for any injectable class.
 Dependency Injection: NestJS automatically creating and supplying the objects a class needs, instead of that class creating them itself.
 
 Decorator: an `@` prefixed function that attaches metadata or behavior to code, which NestJS reads to know how to wire the app together.
+
+
+---
+
+## Interview Questions & Answers
+
+### Section 1: NestJS-Specific Interview Questions
+
+#### Q1. Trace the complete journey of a request across the six core architectural pieces of NestJS.
+**Answer:**
+1. **Client:** Sends an HTTP request (e.g., `GET /student/1`) across the network.
+2. **Underlying Adapter (Express/Fastify):** Sits on the network socket, receives raw TCP packets, parses HTTP headers and body, and hands the request to NestJS.
+3. **Module Container:** NestJS identifies which Module registered the matching route prefix (`/student`). The Module encapsulates the controller and provider dependencies needed to handle the request.
+4. **Controller:** The route handler (`@Get(':id') getOne()`) receives the parsed and validated arguments. The controller handles transport concerns (URL parameters, status codes) and delegates domain logic immediately to the injected service.
+5. **Provider (Service):** The `StudentService` instance (injected via Dependency Injection) receives pure data types, runs business rules, queries the persistence layer, and returns plain domain models or objects.
+6. **Response Pipeline:** The return value from the service passes back up through the controller. NestJS serializes the return value into JSON by default, applies appropriate HTTP status codes (`200 OK`, `201 Created`, etc.), and writes the HTTP response back to the client.
+
+#### Q2. Why should NestJS Controllers always remain "thin"? What happens if business logic leaks into a controller?
+**Answer:**
+A controller's single responsibility is **HTTP transport handling**:
+- Mapping route paths and HTTP verbs (`@Get`, `@Post`).
+- Extracting parameters (`@Param`, `@Body`, `@Query`).
+- Returning HTTP status codes and headers (`@HttpCode`, `@Header`).
+
+**Consequences of "Fat Controllers":**
+1. **Zero Reusability:** If business calculations or database queries live inside a controller, you cannot reuse that logic if your application needs a microservice interface (gRPC/Kafka/RabbitMQ), a scheduled cron job, or a WebSocket gateway.
+2. **Testing Friction:** Testing business logic trapped in a controller requires mocking HTTP requests, route contexts, and response streams instead of passing simple JavaScript arguments into a service method.
+3. **Violating SRP:** The controller changes when HTTP route signatures change *and* when business calculation rules change, doubling bug vulnerability.
+
+#### Q3. What is the precise distinction between a "Service" and a "Provider" in NestJS?
+**Answer:**
+- **Provider:** The broad, overarching NestJS concept. A provider is **any class** annotated with `@Injectable()` that can be registered in a module's `providers` array and managed by the IoC container. Providers can be repositories, database connection factories, logging utilities, encryption helpers, or configuration services.
+- **Service:** A specific semantic sub-category of a Provider. Services are providers whose designated responsibility is holding application business logic, domain rules, and orchestrating data persistence. All services are providers, but not all providers are services.
+
+---
+
+### Section 2: First-Principles Backend Engineering Questions (Language-Agnostic)
+
+#### Q1. Explain Layered Architecture (N-Tier Architecture) from first principles and why it dominates backend system design.
+**Answer:**
+Layered architecture organizes code into horizontal layers, where each layer has a dedicated responsibility and only depends on layers beneath it:
+1. **Presentation / Transport Layer (Controllers, Resolvers, RPC Handlers):** Understands protocols (HTTP status codes, REST paths, JSON, WebSockets, gRPC). Unaware of database engines or business math.
+2. **Business / Domain Logic Layer (Services, Domain Models):** Contains core business algorithms, validations, workflows, and state transitions. Agnostic to transport (doesn't care if called via HTTP, CLI, or test script) and persistence (doesn't care if stored in Postgres or MongoDB).
+3. **Data Access / Persistence Layer (Repositories, ORM/ODM Models):** Executes SQL queries, document lookups, cache checks (Redis), and manages database connections.
+
+**Core Benefit:** Decoupled evolution. You can replace Express with Fastify, or Postgres with DynamoDB, without touching a single line of business calculation logic in the domain layer.
+
+#### Q2. Why must enterprise business domain logic remain completely agnostic to the network transport layer?
+**Answer:**
+Software systems evolve transport interfaces far more frequently than core business rules:
+- An e-commerce service might start as a REST API (`POST /checkout`).
+- Months later, high-frequency checkout calls might be migrated to a gRPC binary interface for internal microservices.
+- A scheduled cron worker may need to auto-checkout recurring subscription orders at midnight.
+- A Kafka event consumer may process checkout requests emitted from an asynchronous queue.
+
+If checkout business rules (checking stock, charging credit cards, deducting loyalty points) are tightly coupled to HTTP `req.body` or Express `res.status(200).json()`, none of the non-HTTP callers can use that code. Transport-agnostic services ensure domain logic can be invoked anywhere with native programming language arguments.
+
+#### Q3. What is the Dependency Inversion Principle (the "D" in SOLID), and how does it prevent architectural rot?
+**Answer:**
+- **Definition:**
+  1. High-level modules (business policies) should not depend on low-level modules (database drivers, file storage, email providers). Both should depend on abstractions (interfaces).
+  2. Abstractions should not depend on details. Details should depend on abstractions.
+- **Without Dependency Inversion:** `OrderService` directly creates a `MySQLDatabaseConnection` with `new`. `OrderService` is now tightly bound to MySQL. If you switch to PostgreSQL or write an in-memory test double, you have to rewrite `OrderService`.
+- **With Dependency Inversion:** `OrderService` depends on an abstract `OrderRepository` interface. At runtime, the IoC container injects a concrete implementation (`PostgresOrderRepository` or `MockOrderRepository`). The high-level business policy dictates the interface, and the infrastructure adapts to it.

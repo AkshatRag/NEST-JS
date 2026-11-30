@@ -132,3 +132,82 @@ DTO (Data Transfer Object): an object, written as a class in NestJS, that define
 `class-validator`: the library providing decorators like `@IsString()` and `@IsInt()` used to declare validation rules directly on a DTO's properties.
 
 `class-transformer`: the library NestJS's `ValidationPipe` uses internally to convert a plain incoming object into an actual instance of your DTO class before validating it.
+
+
+---
+
+## Interview Questions & Answers
+
+### Section 1: NestJS-Specific Interview Questions
+
+#### Q1. Why must DTOs (Data Transfer Objects) in NestJS be declared as Classes instead of TypeScript Interfaces?
+**Answer:**
+This is one of the most common NestJS interview questions.
+- **Type Erasure:** TypeScript interfaces are a compile-time-only language construct. When TypeScript is compiled to JavaScript (`tsc`), all interfaces, type aliases, and type annotations are completely stripped away from the output files (`type erasure`).
+- **Runtime Metaprogramming:** NestJS’s `ValidationPipe` runs at **runtime**, after compilation has already occurred. Because Classes are real JavaScript functions/objects that exist at runtime, `reflect-metadata` can store metadata keys directly on the class prototype.
+- **Decorator Evaluation:** Libraries like `class-validator` attach rules via property decorators (`@IsString()`, `@IsEmail()`). These decorators require a real runtime constructor to attach validation metadata. If you used an interface, there would be no runtime object for `ValidationPipe` or `class-validator` to inspect, and all runtime validation would silently fail.
+
+#### Q2. Explain the cooperative roles of `class-transformer` and `class-validator` when a request hits a NestJS endpoint.
+**Answer:**
+1. **Raw JSON Ingestion:** When a client sends an HTTP `POST` with JSON (`{"name": "Sara", "age": "25"}`), Express/Fastify parses the byte stream into a plain, un-prototyped JavaScript object (`Object.prototype`).
+2. **Transformation (`class-transformer`):** NestJS's `ValidationPipe` uses `plainToInstance(CreateUserDto, rawObject)`. This instantiates a true instance of the `CreateUserDto` class and maps the incoming plain values onto it, performing type conversions (e.g., converting string `"25"` to numeric `25` if `@Type(() => Number)` is used).
+3. **Validation (`class-validator`):** `validate(dtoInstance)` is invoked. It reads the metadata attached to the class properties (`@IsString()`, `@Min(18)`). If any property fails a rule, it aggregates an array of detailed `ValidationError` objects, halts the controller execution, and automatically generates an HTTP `400 Bad Request` response.
+
+#### Q3. What is `@nestjs/mapped-types` (or `@nestjs/swagger`), and how do `PartialType`, `PickType`, and `OmitType` prevent DTO duplication?
+**Answer:**
+In CRUD applications, an update DTO often has the exact same fields as a creation DTO, except all fields are optional (for `PATCH` operations).
+- **Without Mapped Types:** Developers copy-paste `CreateUserDto` into `UpdateUserDto` and manually add `@IsOptional()` to every single property, violating DRY (Don't Repeat Yourself).
+- **With Mapped Types (`PartialType`):**
+  ```typescript
+  import { PartialType } from '@nestjs/mapped-types';
+  import { CreateUserDto } from './create-user.dto';
+
+  export class UpdateUserDto extends PartialType(CreateUserDto) {}
+  ```
+  `PartialType` automatically creates a new class where every property from `CreateUserDto` is inherited, marked with `@IsOptional()`, and preserves all original `class-validator` rules without duplicating code.
+
+---
+
+### Section 2: First-Principles Backend Engineering Questions (Language-Agnostic)
+
+#### Q1. What is the Data Transfer Object (DTO) pattern, and why is exposing database entities directly over public APIs a severe architectural risk?
+**Answer:**
+A DTO is a simple object meant solely to carry data between processes or layers without holding business logic.
+
+**Catastrophic Risks of Exposing Database Entities Directly:**
+1. **Information Leakage (Security):** Database entities frequently contain sensitive columns (e.g., `password_hash`, `two_factor_secret`, `internal_risk_score`). Returning raw entities can accidentally serialize private data to public clients.
+2. **Tight API-to-Database Coupling:** If your database column is named `tbl_usr_fname`, your public JSON contract would force clients to consume `{"tbl_usr_fname": "John"}`. If you later normalize the database or rename columns, you break every mobile app and third-party consumer in production. DTOs insulate your public contract from database refactoring.
+3. **Over-Serialization & Circular References:** Relational entities often have circular relations (`User` has many `Orders`; `Order` belongs to `User`). Serializing raw entities directly into JSON can trigger infinite recursion and crash the server with stack overflow errors.
+
+#### Q2. What is the Mass Assignment (Over-Posting) vulnerability, and how does strict input filtering eliminate it?
+**Answer:**
+- **The Attack Vector:**
+  Suppose a registration form asks for `username` and `password`. The backend blindly takes the incoming JSON payload and saves it to the database:
+  ```javascript
+  db.users.create(req.body); // VULNERABLE!
+  ```
+  An attacker inspects network traffic, crafts a malicious payload with extra attributes:
+  ```json
+  {
+    "username": "attacker",
+    "password": "password123",
+    "role": "superadmin",
+    "isVerified": true,
+    "accountBalance": 1000000
+  }
+  ```
+  Because the backend did not whitelist input, the attacker grants themselves admin rights and injects money.
+- **The First-Principles Fix (Whitelisting):**
+  Never trust input. A DTO defines a strict contract specifying *only* what fields the client is permitted to submit. Any field not in the whitelist is stripped or rejected at the network perimeter before domain code is reached.
+
+#### Q3. What is the difference between Boundary Validation and Domain Invariant Validation?
+**Answer:**
+- **Boundary Validation (Syntactic Validation, e.g., via DTOs/JSON Schema):**
+  - Runs at the API entry point (network boundary).
+  - Checks data syntax, types, and formats: "Is `email` a valid email string?", "Is `age` an integer greater than 0?", "Is `password` between 8 and 64 characters?".
+  - Fast, stateless, and requires no database queries.
+- **Domain Invariant Validation (Semantic / Business Validation):**
+  - Runs inside the core domain/service layer.
+  - Checks stateful business invariants: "Does this email already exist in our database?", "Does the user have sufficient account balance to complete this transfer?", "Can an order be cancelled after it has already shipped?".
+  - Requires database access and domain context.
+- **Key Insight:** Boundary validation shields the system from malformed junk; domain validation guarantees business integrity. Both are necessary.

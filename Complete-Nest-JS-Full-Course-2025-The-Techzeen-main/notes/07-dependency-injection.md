@@ -144,3 +144,96 @@ IoC container: the internal registry NestJS builds during startup that knows how
 Singleton scope: the default behavior where one shared instance of a provider is reused everywhere it is injected, for the whole life of the application.
 
 `reflect-metadata`: the library that allows TypeScript's decorator metadata (like constructor parameter types) to be read at runtime, which is what makes automatic dependency injection technically possible.
+
+
+---
+
+## Interview Questions & Answers
+
+### Section 1: NestJS-Specific Interview Questions
+
+#### Q1. Explain the three Injection Scopes in NestJS (`Scope.DEFAULT`, `Scope.REQUEST`, `Scope.TRANSIENT`) and the severe performance danger of `Scope.REQUEST`.
+**Answer:**
+NestJS supports three injection scopes for providers:
+1. **`Scope.DEFAULT` (Singleton - Default & Strongly Recommended):**
+   - Exactly **one** instance of the provider is instantiated during application bootstrap and cached across the entire lifetime of the process.
+   - Reused across every incoming request.
+   - Extremely memory-efficient and fast (zero garbage collection overhead per request).
+2. **`Scope.REQUEST`:**
+   - A **new instance** of the provider is created exclusively for every incoming HTTP request and garbage-collected when the request finishes.
+   - *Use Case:* When a service must hold request-specific metadata (e.g., current tenant ID in multi-tenant SaaS, authenticated user headers).
+3. **`Scope.TRANSIENT`:**
+   - A **new dedicated instance** is created each time the provider is injected into a consumer class. Two controllers injecting the same transient provider get two separate instances.
+
+**The Performance Danger of `Scope.REQUEST` (Scope Bubbling):**
+Injection scopes **bubble up** the dependency hierarchy. If `DatabaseService` is marked `Scope.REQUEST`, then any `Service` that injects `DatabaseService` automatically becomes request-scoped. Any `Controller` that injects that service also becomes request-scoped.
+- *Result:* Instead of running with pre-warmed singletons, NestJS must dynamically re-instantiate dozens of classes, wire dependency trees, and allocate memory on **every single incoming HTTP request**.
+- *Benchmark Impact:* Under high concurrency (e.g., 5,000+ RPS), this causes massive CPU spikes and severe memory churn due to constant V8 garbage collection cycles.
+
+#### Q2. TypeScript interfaces disappear at runtime due to type erasure. How do you inject an Interface in NestJS?
+**Answer:**
+Because TypeScript interfaces are erased during JavaScript compilation, they cannot be used as runtime injection tokens. Writing:
+```typescript
+constructor(private repo: IUserRepository) {} // FAILS AT RUNTIME: IUserRepository is undefined
+```
+fails because NestJS has no runtime object to look up in the IoC map.
+
+**The Solution: String or Symbol Injection Tokens with `@Inject()`:**
+1. Define a string or symbol token for the interface:
+   ```typescript
+   export const USER_REPOSITORY_TOKEN = 'USER_REPOSITORY_TOKEN';
+   ```
+2. Bind the concrete implementation to that token in the module:
+   ```typescript
+   {
+     provide: USER_REPOSITORY_TOKEN,
+     useClass: PostgresUserRepository,
+   }
+   ```
+3. Inject using the `@Inject()` decorator:
+   ```typescript
+   constructor(
+     @Inject(USER_REPOSITORY_TOKEN)
+     private readonly userRepo: IUserRepository,
+   ) {}
+   ```
+This achieves 100% decoupling: the controller only knows the `IUserRepository` contract, and the implementation can be swapped at will.
+
+#### Q3. How does the NestJS IoC container compile its dependency graph and guarantee topological resolution order?
+**Answer:**
+1. **Graph Construction:** When `NestFactory.create` runs, it scans all modules and creates a Directed Dependency Graph where vertices are providers/controllers and edges represent injection dependencies.
+2. **Cycle Detection:** It performs depth-first traversal to ensure the graph is a Directed Acyclic Graph (DAG). If cycles exist without `forwardRef()`, it throws an exception.
+3. **Topological Sort:** It orders provider instantiations so that root dependencies with no dependencies of their own (e.g., configuration, connection pools) are instantiated first. Their instances are cached in the IoC container map (`Map<Token, Instance>`).
+4. **Dependency Resolution:** Nest moves up the tree, resolving and passing cached instances into the constructors of dependent classes until controllers at the leaves of the tree are instantiated.
+
+---
+
+### Section 2: First-Principles Backend Engineering Questions (Language-Agnostic)
+
+#### Q1. Explain Inversion of Control (IoC) and the "Hollywood Principle" from first principles.
+**Answer:**
+- **Traditional Control Flow:**
+  Your custom application code is in the driver's seat. When your code needs a database connection or an HTTP client, it calls standard libraries directly (`new Database()`) and controls the flow of execution from start to finish.
+- **Inversion of Control (The Hollywood Principle: "Don't call us, we'll call you"):**
+  A framework container takes the driver's seat. The framework owns the main loop, life-cycle, and object instantiation. Your application code registers components (controllers, handlers, providers) with the container.
+- **Why Invert Control?**
+  By relinquishing control over *when* and *how* classes are instantiated, you decouple architectural policies from low-level implementation mechanics. You can change when an object is created, how long it lives (lifecycle scopes), and how it is monitored or intercepted without altering a single line of your domain code.
+
+#### Q2. Why is Dependency Injection vastly superior to the classic "Singleton Design Pattern" and Global Variables?
+**Answer:**
+The classic Singleton pattern (`MyService.getInstance()`) or global variable exports (`export const db = new Database()`) introduce fatal architectural flaws:
+1. **Hidden Dependencies:** Looking at a class constructor that takes zero arguments tells you nothing about what that class relies on. Hidden deep inside its methods are direct calls to `GlobalDB.query()` or `AuthService.getInstance()`. With DI, all dependencies are declared publicly and explicitly in the constructor.
+2. **Impossible Test Isolation:** Singletons persist across test runs. A unit test that modifies state in `AuthService.getInstance()` leaks that state into the next test, causing mysterious, flaky test failures. With DI, each test creates a fresh, isolated mock instance.
+3. **Tight Concurrency & Lifetime Coupling:** A class hardcoded to `getInstance()` cannot easily be upgraded to support multi-tenancy, per-tenant database routing, or connection pools without rewriting every single consumer.
+
+#### Q3. Why is Constructor Injection universally favored over Property (Field) Injection and the Service Locator pattern?
+**Answer:**
+- **Property (Field) Injection (`@Inject() private repo: Repo;` without constructor):**
+  - Leaves the class in an incomplete, uninitialized state if instantiated outside the framework.
+  - If you try to write a pure unit test with `const s = new MyService()`, `this.repo` is `undefined`, forcing you to rely on reflection or framework test harnesses just to inject a mock.
+- **Service Locator Pattern (`locator.get('Repo')` inside methods):**
+  - Violates the API contract transparency. The class claims it needs no dependencies, but hides a runtime call to a service locator map. If a key is missing from the locator, runtime crashes happen inside methods instead of being caught at instantiation time.
+- **Constructor Injection:**
+  - **Guarantees Complete State:** A class cannot be instantiated without supplying all its required dependencies.
+  - **Immutability:** Dependencies can be marked `readonly`, ensuring they are never accidentally reassigned or mutated after construction.
+  - **Zero Framework Dependency in Tests:** You can test the class in plain TypeScript/JavaScript using `new MyService(mockRepo)` without booting any IoC container.

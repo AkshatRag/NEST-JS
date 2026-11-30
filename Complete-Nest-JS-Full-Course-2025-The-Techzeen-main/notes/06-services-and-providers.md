@@ -136,3 +136,115 @@ Provider: the general term for any class NestJS's dependency injection container
 `@Injectable()`: the decorator that opts a class into the dependency injection system.
 
 Constructor injection: declaring a dependency as a typed constructor parameter so NestJS supplies an instance of it automatically.
+
+
+---
+
+## Interview Questions & Answers
+
+### Section 1: NestJS-Specific Interview Questions
+
+#### Q1. What are Custom Providers in NestJS, and when would you use `useValue`, `useClass`, `useFactory`, and `useExisting`?
+**Answer:**
+By default, writing `providers: [ProductService]` is shorthand for:
+```typescript
+{
+  provide: ProductService,
+  useClass: ProductService,
+}
+```
+NestJS allows custom provider declarations for advanced architectures:
+1. **`useValue`:** Injects a constant value, configuration object, or third-party mock library directly:
+   ```typescript
+   { provide: 'API_CONFIG', useValue: { timeout: 5000, retries: 3 } }
+   ```
+2. **`useClass`:** Allows dynamically swapping an implementation depending on the environment:
+   ```typescript
+   {
+     provide: EmailService,
+     useClass: process.env.NODE_ENV === 'production' ? SendGridEmailService : MockEmailService,
+   }
+   ```
+3. **`useFactory`:** Creates a provider dynamically by invoking a factory function, with support for injecting other dependencies:
+   ```typescript
+   {
+     provide: 'DATABASE_CONNECTION',
+     useFactory: async (config: ConfigService) => {
+       const client = new DatabaseClient(config.get('DB_URL'));
+       await client.connect();
+       return client;
+     },
+     inject: [ConfigService],
+   }
+   ```
+4. **`useExisting`:** Aliases an existing provider under a different token:
+   ```typescript
+   { provide: 'ILogger', useExisting: WinstonLoggerService }
+   ```
+
+#### Q2. What catastrophic problems happen if you instantiate a service with `const s = new ProductService()` inside a controller?
+**Answer:**
+1. **Bypassing the IoC Container:** When you call `new`, you are manually creating an instance outside of NestJS's lifecycle management. NestJS cannot inject any sub-dependencies that `ProductService` requires in its constructor (like database repositories or config services), leading to `undefined` runtime errors.
+2. **Loss of Singleton Caching:** Instead of sharing one managed singleton instance, every request or controller invocation allocates a new service in memory, increasing garbage collection churn and memory consumption.
+3. **Testing Nightmare:** You cannot mock or replace the service during unit tests because the controller is tightly hardcoded to instantiate that concrete implementation.
+4. **Lifecycle Hooks Broken:** Any lifecycle methods on the service (`onModuleInit`, `onApplicationShutdown`) will never be called because the IoC container does not know this instance exists.
+
+#### Q3. What is a Circular Dependency between two services in NestJS, and how do you resolve it using `forwardRef()`?
+**Answer:**
+- **Problem:** Service A injects Service B, and Service B injects Service A in their constructors. When NestJS tries to instantiate Service A, it needs Service B; but instantiating Service B requires Service A. Bootstrapping hangs or crashes with an `undefined` dependency error.
+- **Solution (`forwardRef`):**
+  Use the `forwardRef()` utility on both sides of the relationship to defer type resolution until both classes are loaded into memory:
+  ```typescript
+  // In Service A:
+  @Injectable()
+  export class ServiceA {
+    constructor(
+      @Inject(forwardRef(() => ServiceB))
+      private readonly serviceB: ServiceB,
+    ) {}
+  }
+
+  // In Service B:
+  @Injectable()
+  export class ServiceB {
+    constructor(
+      @Inject(forwardRef(() => ServiceA))
+      private readonly serviceA: ServiceA,
+    ) {}
+  }
+  ```
+  *Note:* While `forwardRef()` fixes the runtime crash, circular dependencies are usually an architectural smell indicating that a shared responsibility should be refactored into a third service.
+
+---
+
+### Section 2: First-Principles Backend Engineering Questions (Language-Agnostic)
+
+#### Q1. Why is Statelessness in backend service instances a strict requirement for Horizontal Autoscaling?
+**Answer:**
+- **Stateful Service:** A service that stores client session data, shopping cart items, or ongoing user calculations directly in class properties or in-memory arrays (e.g., `this.customers.push(...)`).
+- **Stateless Service:** A service that treats every method call as completely independent. Any state needed across requests is fetched from an external shared persistence layer (PostgreSQL, Redis, DynamoDB).
+
+**Why Statelessness Enables Scalability:**
+1. **Load Balancer Uniformity:** A load balancer (like AWS ALB or NGINX) distributing traffic across 20 backend container instances can route Request 1 to Pod A and Request 2 to Pod B without caring where the user landed previously.
+2. **Zero-Downtime Rolling Deployments & Autoscaling:** If traffic spikes, an autoscaler (Kubernetes HPA) can launch 50 new pods instantly. If traffic subsides, it can terminate pods without worrying about lost in-memory user sessions. If state was trapped in memory on Pod A, killing Pod A destroys user data.
+
+#### Q2. Where should Database Transactions (ACID) be orchestrated in a Layered Architecture: the Controller, the Service, or the Repository?
+**Answer:**
+Database transactions must be orchestrated in the **Service Layer**.
+- **Why not the Controller?**
+  Controllers understand HTTP, not transactional business invariants. If a transaction lived in a controller, that multi-step business process could not be invoked from background workers or message queues.
+- **Why not the Repository?**
+  A repository typically manages single-table queries (e.g., `userRepository.save()` or `accountRepository.deduct()`). A business transaction spans **multiple** repositories (e.g., deduct money from Account A $\rightarrow$ credit money to Account B $\rightarrow$ insert Audit Log record). No single repository has the domain knowledge to coordinate all three.
+- **The Service Layer Role:**
+  The Service Layer owns the business use case. It opens the database transaction unit of work, executes operations across multiple repositories, and commits if all operations succeed, or rolls back if any operation fails.
+
+#### Q3. What is the difference between an Anemic Domain Model and a Rich Domain Model in enterprise backends?
+**Answer:**
+- **Anemic Domain Model (Common in simple CRUD apps):**
+  - Entities/Models are dumb data bags containing only getters, setters, and properties without any logic.
+  - All validation, calculations, and state transition rules live inside Service classes.
+  - *Risk:* Over time, services become thousands of lines long with duplicate `if-else` business rules scattered across different services.
+- **Rich Domain Model (Domain-Driven Design):**
+  - Entities contain both state and behavior (e.g., `order.cancel()`, `bankAccount.withdraw(amount)`).
+  - The entity itself enforces its own invariants (e.g., an account cannot withdraw below its overdraft limit; the entity throws an exception directly).
+  - *Benefit:* The business rules are encapsulated right next to the data they govern, making logic impossible to bypass and easy to unit test without mocking database connections.

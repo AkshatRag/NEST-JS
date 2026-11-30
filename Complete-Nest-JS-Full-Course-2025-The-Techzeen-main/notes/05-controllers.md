@@ -218,3 +218,82 @@ Route parameter: a named placeholder in a path (like `:id`) whose value comes fr
 `@Body()`: decorator that extracts the parsed request body.
 
 CRUD: Create, Read, Update, Delete, the four basic operations most APIs need to support for any resource.
+
+
+---
+
+## Interview Questions & Answers
+
+### Section 1: NestJS-Specific Interview Questions
+
+#### Q1. What is the fundamental difference between the standard (recommended) approach and the library-specific (`@Res()`) approach in NestJS controllers?
+**Answer:**
+- **Standard Approach (Recommended):**
+  The controller method returns a plain JavaScript value, object, array, or Promise/Observable (`return this.service.findAll()`).
+  - *Benefits:* NestJS automatically serializes the returned value into JSON, sets appropriate Content-Type and Content-Length headers, assigns status code `200` (or `201` for `@Post`), and passes the output through NestJS interceptors. The method is completely decoupled from the underlying HTTP platform (Express vs Fastify) and can be easily unit-tested by calling the method and asserting on the returned value.
+- **Library-Specific Approach (`@Res()` or `@Response()`):**
+  You inject the raw platform response object: `@Get() findAll(@Res() res: Response)`.
+  - *Consequences:* You take manual ownership of the response stream (`res.status(200).send(...)`).
+  - *Downsides:* NestJS interceptors that transform response bodies are bypassed, compatibility with Fastify is broken, and unit testing requires mocking the entire Express response object (including `.status()`, `.json()`, `.send()`).
+  - *Passthrough Mode:* If you only need to set a custom cookie or header without taking full manual control, pass the passthrough flag: `@Res({ passthrough: true }) res: Response`.
+
+#### Q2. Explain the difference between `@Param()`, `@Query()`, and `@Body()`, and how NestJS extracts them.
+**Answer:**
+- **`@Param('id')`:** Extracts values from the URL path placeholders (e.g., in `@Get('users/:id')`, requesting `/users/42` extracts `"42"`). Always extracted as a string unless parsed via a Pipe (like `ParseIntPipe`).
+- **`@Query('filter')`:** Extracts values from the URL query string after the `?` character (e.g., requesting `/users?role=admin&limit=10` with `@Query('role')` extracts `"admin"`). Used for sorting, filtering, and pagination.
+- **`@Body('email')`:** Extracts parsed payload data from the HTTP request body (e.g., parsed from JSON or URL-encoded form data). Available only on methods that accept request payloads (typically `POST`, `PUT`, `PATCH`).
+
+#### Q3. How do you override default HTTP status codes and attach custom response headers declaratively in NestJS controllers?
+**Answer:**
+NestJS provides declarative method-level decorators:
+```typescript
+import { Controller, Post, HttpCode, HttpStatus, Header } from '@nestjs/common';
+
+@Controller('orders')
+export class OrderController {
+  @Post()
+  @HttpCode(HttpStatus.ACCEPTED) // Sets HTTP 202 Accepted instead of default 201 Created
+  @Header('Cache-Control', 'none')
+  @Header('X-Custom-Header', 'OrderProcessing')
+  createOrder() {
+    return { status: 'queued' };
+  }
+}
+```
+Using declarative decorators keeps the handler clean, avoids leaking `res` object references, and preserves portability across HTTP engines.
+
+---
+
+### Section 2: First-Principles Backend Engineering Questions (Language-Agnostic)
+
+#### Q1. How does an HTTP server parse a raw TCP network byte stream into paths, headers, query parameters, and body payloads?
+**Answer:**
+At the OS level, network cards receive Ethernet frames and assemble TCP packets. The operating system kernel exposes a streaming TCP socket to the web server:
+1. **Request Line:** The server reads characters until the first CRLF (`\r\n`). It parses three space-delimited tokens: `METHOD` (e.g., `GET`), `REQUEST_TARGET` (e.g., `/products?sort=asc`), and `HTTP_VERSION` (e.g., `HTTP/1.1`).
+2. **Path vs Query Parsing:** The `REQUEST_TARGET` string is split on the first `?`. The left side is the resource route (`/products`), and the right side is parsed into key-value query parameters (`sort=asc`).
+3. **Headers Parsing:** The server reads subsequent lines until it encounters an empty line (two consecutive CRLFs: `\r\n\r\n`). Each line is split on the first `:` into key-value pairs (e.g., `Host: api.example.com`, `Content-Type: application/json`).
+4. **Body Parsing:** If a `Content-Length` header is present, the server knows how many subsequent bytes to read from the socket. If `Transfer-Encoding: chunked` is present, it reads chunks until a terminating zero-length chunk. If `Content-Type` is `application/json`, the raw string of bytes is passed through a JSON parser (`JSON.parse`) to produce in-memory objects.
+
+#### Q2. When should an API designer use Path Parameters vs Query Parameters vs Request Bodies?
+**Answer:**
+- **Path Parameters (`/accounts/:accountId/transactions/:id`):**
+  - *Semantic Meaning:* Identifies a specific, unique resource or hierarchical identity in the resource tree.
+  - *Rule:* If removing the parameter changes the *identity* of what resource you are pointing to, it belongs in the path.
+- **Query Parameters (`/transactions?from=2026-01-01&status=pending&page=2`):**
+  - *Semantic Meaning:* Modifies how the collection is retrieved, filtered, sorted, paginated, or projected.
+  - *Rule:* The core resource remains the same (`/transactions`), but query params alter the view, presentation, or subset returned.
+- **Request Body (JSON payload in `POST`/`PUT`/`PATCH`):**
+  - *Semantic Meaning:* Complex, high-volume, or sensitive state data being submitted to create or update resources.
+  - *Rule:* Data that exceeds URL length limitations (URLs are typically capped around 2048 characters by proxies/browsers) or contains sensitive data that should not appear in browser history, proxy access logs, or server URL metrics.
+
+#### Q3. What is the difference between Blocking I/O and Non-Blocking Event-Driven I/O in backend servers?
+**Answer:**
+- **Blocking I/O (Traditional Multi-Threaded Model, e.g., Apache with PHP or old Java Servlets):**
+  - Each incoming HTTP connection is allocated a dedicated OS thread.
+  - When the thread queries a database or reads a file from disk, the thread is blocked (put to sleep by the OS scheduler) waiting for the I/O bytes to return.
+  - *Limitation:* 10,000 concurrent requests require 10,000 OS threads. Each thread consumes 1MB-2MB of stack memory, leading to gigabytes of RAM overhead and severe CPU thrashing due to OS context switching (The C10K problem).
+- **Non-Blocking Event-Driven I/O (Node.js / epoll / kqueue):**
+  - A single main thread runs an event loop.
+  - When a database query or network read is initiated, the kernel registers the socket file descriptor with OS polling mechanisms (Linux `epoll`, macOS `kqueue`) and the event loop immediately continues processing other incoming HTTP requests.
+  - When the database response arrives, the OS notifies the event loop, which places the callback/Promise on the event queue to execute.
+  - *Result:* Millions of concurrent open connections can be maintained with minimal memory overhead, provided CPU-bound computations do not block the event loop.

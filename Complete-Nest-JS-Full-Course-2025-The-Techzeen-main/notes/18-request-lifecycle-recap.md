@@ -104,3 +104,131 @@ Now take a second example, `POST /customer` with a valid body `{"name": "Zara", 
 ## Where to go from here
 
 At this point you have a complete map of NestJS's core building blocks, grounded entirely in a real, working codebase. The most useful next step is not reading more, it is breaking things on purpose. Try adding a `DELETE` route to `CustomerController` and its matching method in `CustomerService`. Try adding a `Roles(Role.User)` restricted route to `UserRolesController`. Try writing your own custom pipe that rejects negative numbers. Try adding an actual `.env` file with a `DATABASE_URL` value and confirming `GET /ev` returns it. Every one of those exercises reuses a pattern that already exists somewhere in this same codebase, which is exactly why this project is structured as many small, repeated examples rather than one large app: the pattern is what you are really here to learn, not any single feature.
+
+
+---
+
+## Interview Questions & Answers
+
+### Section 1: NestJS-Specific Interview Questions
+
+#### Q1. Recite the exact, end-to-end chronological pipeline of a request in NestJS from network ingress to egress.
+**Answer:**
+When an HTTP request hits a NestJS application, it travels through this strict, deterministic pipeline:
+1. **Global Middleware:** Registered via `consumer.apply()` or `app.use()`.
+2. **Module / Route-Specific Middleware:** Bound to specific paths.
+3. **Global Guards:** Registered via `app.useGlobalGuards()` or `APP_GUARD`.
+4. **Controller Guards:** Bound via `@UseGuards()` at class level.
+5. **Route Guards:** Bound via `@UseGuards()` at method level.
+6. **Global Interceptors (Pre-Controller Phase):** Execute logic before the route handler runs.
+7. **Controller Interceptors (Pre-Controller Phase).**
+8. **Route Interceptors (Pre-Controller Phase).**
+9. **Global Pipes:** Registered via `app.useGlobalPipes()` (e.g., `ValidationPipe`).
+10. **Controller Pipes.**
+11. **Route Pipes.**
+12. **Route Parameter Pipes:** (e.g., `@Param('id', ParseIntPipe)`).
+13. **Route Handler (Controller Method):** Executes and invokes injected Service providers.
+14. **Service Layer (Domain Logic):** Queries database/repositories and returns domain data.
+15. **Route Interceptors (Post-Controller Phase):** Transform or map outgoing response data via RxJS operators (`map`, `tap`).
+16. **Controller Interceptors (Post-Controller Phase).**
+17. **Global Interceptors (Post-Controller Phase).**
+18. **Response Serialization:** NestJS serializes output to JSON, sets HTTP status code, and sends response headers.
+19. **Exception Filters (Triggered on any error along the pipeline):**
+    - If **any** stage (middleware, guard, pipe, controller, service) throws an error, execution breaks immediately and jumps to:
+    - Route Filter $\rightarrow$ Controller Filter $\rightarrow$ Global Filter $\rightarrow$ Default Framework Filter.
+
+#### Q2. What are the key architectural differences between Middleware, Interceptors, and Guards in NestJS?
+**Answer:**
+| Feature | Middleware | Guard | Interceptor |
+| :--- | :--- | :--- | :--- |
+| **Execution Point** | First (Before routing) | Second (After routing) | Third (Surrounds handler execution) |
+| **Context Awareness** | Dumb (raw `req, res, next`) | Smart (`ExecutionContext`) | Smart (`ExecutionContext` + CallHandler) |
+| **Can inspect handler metadata?** | No | Yes (via `Reflector`) | Yes (via `Reflector`) |
+| **Primary Use Case** | Protocol/transport concerns (CORS, body parsing, raw logs) | Authentication & Authorization decisions | Modifying return values, caching, measuring latency, timeout handling |
+| **Can wrap response stream?** | No (only via monkey-patching `res.send`) | No | Yes (native RxJS `Observable` pipeline) |
+
+#### Q3. How do Interceptors wrap execution using RxJS `CallHandler`, and what can they accomplish that pipes or guards cannot?
+**Answer:**
+Interceptors implement `NestInterceptor` and receive an `ExecutionContext` and a `CallHandler`:
+```typescript
+@Injectable()
+export class LoggingInterceptor implements NestInterceptor {
+  intercept(context: ExecutionContext, next: CallHandler): Observable<any> {
+    const now = Date.now();
+    // Pre-handler logic executes HERE
+    return next.handle().pipe(
+      // Post-handler logic executes HERE
+      tap(() => console.log(`Execution time: ${Date.now() - now}ms`)),
+      map((data) => ({ data, timestamp: new Date() })), // Transform response envelope!
+    );
+  }
+}
+```
+- By invoking `next.handle()`, the interceptor triggers the downstream controller handler.
+- Because it returns an RxJS stream, the interceptor can mutate the outgoing response body (e.g., wrapping all responses in a standard `{ success: true, data: [...] }` envelope), add global response timeouts (`timeout(5000)`), cache responses in Redis, or retry failed requests.
+
+---
+
+### Section 2: First-Principles Backend Engineering Questions (Language-Agnostic)
+
+#### Q1. Explain the "Russian Doll" (Onion Architecture) model of Web Server Request-Response pipelines from first principles.
+**Answer:**
+In modern web architectures, a request pipeline is structured as concentric layers wrapping the core handler:
+```text
+┌────────────────────────────────────────────────────────┐
+│ 1. Network / Transport Middleware (CORS, Compression) │
+│   ┌────────────────────────────────────────────────────┤
+│   │ 2. Security & Auth Perimeter (Token verify, IP)    │
+│   │   ┌────────────────────────────────────────────────┤
+│   │   │ 3. Observability & Profiling (Latency timers)  │
+│   │   │   ┌────────────────────────────────────────────┤
+│   │   │   │ 4. Validation & Deserialization (Pipes)   │
+│   │   │   │   ┌────────────────────────────────────────┤
+│   │   │   │   │        5. CORE BUSINESS DOMAIN         │
+│   │   │   │   └────────────────────────────────────────┤
+│   │   │   │ 4. Outgoing Data Serialization             │
+│   │   │   └────────────────────────────────────────────┤
+│   │   │ 3. Log Request Metrics & Latency Record        │
+│   │   └────────────────────────────────────────────────┤
+│   │ 2. Security Headers (HSTS, CSP)                    │
+│   └────────────────────────────────────────────────────┤
+│ 1. Response Compression (Gzip / Brotli byte encode)    │
+└────────────────────────────────────────────────────────┘
+```
+- **The Inward Pass (Ingress):** Unpacks, authenticates, validates, and narrows data until pure domain logic runs.
+- **The Outward Pass (Egress):** Formats, enriches, logs, compresses, and writes data out to the network socket.
+- **Symmetry:** Every layer has the power to inspect the request *on the way in* and inspect/mutate the response *on the way out*.
+
+#### Q2. What is a "Latency Budget" in backend microservices, and how does each pipeline layer contribute to Time-To-First-Byte (TTFB)?
+**Answer:**
+- **Latency Budget:** The maximum allowable duration allocated for a service to process a request and emit the first byte of response to meet a Service Level Objective (e.g., $99.9\text{th}$ percentile latency $< 100\text{ms}$).
+- **Pipeline Breakdown:**
+  1. **Transport / TLS Handshake:** $10\text{ms}-30\text{ms}$ (if connection not reused).
+  2. **Middleware (JSON parsing & CORS):** $0.5\text{ms}-2\text{ms}$.
+  3. **Authentication (JWT verification or Redis session lookup):** $1\text{ms}-5\text{ms}$.
+  4. **Validation (Schema check):** $0.5\text{ms}-2\text{ms}$.
+  5. **Domain Processing & Database I/O:** $10\text{ms}-50\text{ms}$ (The primary consumer).
+  6. **Serialization & Interceptors:** $1\text{ms}-3\text{ms}$.
+- **Engineering Principle:**
+  If the perimeter pipeline (layers 1-4) is inefficient, bloated with synchronous file reads or excessive reflection, it burns through 40% of the latency budget before domain code even executes. Every layer must be strictly monitored for allocation and processing overhead.
+
+#### Q3. What is the difference between Ingress Pipeline Processing and Egress Pipeline Processing in high-throughput backend services?
+**Answer:**
+- **Ingress Processing (Inward Flow):**
+  - **Objective:** Threat detection, contract enforcement, and preparation.
+  - **Tasks:**
+    - Reject malformed byte streams.
+    - Decrypt and verify cryptographic signatures (JWT / HMAC).
+    - Enforce rate limits.
+    - Deserialize raw strings into typed domain objects.
+    - Enforce security whitelists.
+  - **Design Rule:** Fail as early and cheaply as possible.
+- **Egress Processing (Outward Flow):**
+  - **Objective:** Standardization, security hardening, and transport optimization.
+  - **Tasks:**
+    - Filter and sanitize sensitive fields (stripping internal IDs, password hashes).
+    - Attach defensive HTTP headers (`Strict-Transport-Security`, `X-Content-Type-Options: nosniff`).
+    - Attach caching directives (`ETag`, `Cache-Control: max-age=...`).
+    - Serialize objects to compact JSON or Protobuf byte buffers.
+    - Stream compressed chunks over the network.
+  - **Design Rule:** Ensure consistent data contracts and zero data leakage.
