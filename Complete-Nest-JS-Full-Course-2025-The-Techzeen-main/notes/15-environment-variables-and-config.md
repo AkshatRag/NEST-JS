@@ -1,5 +1,33 @@
 # 15. Environment Variables and Config
 
+## Prerequisites, Required Tools & Installation Commands
+
+Before managing configuration and `.env` files in NestJS, install the official config package and review the relevant CLI commands:
+
+### 1. Required Libraries to Install
+Install the official NestJS configuration module:
+```bash
+npm install @nestjs/config
+```
+*(Under the hood, `@nestjs/config` uses `dotenv` to parse `.env` files and `dotenv-expand` to expand variables).*
+
+### 2. Optional Environment Validation Libraries
+In production apps, you can validate that all required environment variables are present on startup using `joi`:
+```bash
+npm install joi
+npm install -D @types/joi
+```
+
+### 3. Nest CLI Generator Command
+To generate a service that reads environment variables (such as `EvService` in this repo):
+```bash
+nest generate service ev
+# Shorthand:
+nest g s ev --no-spec
+
+nest generate controller ev --no-spec
+```
+
 ## What an environment variable is, and why hardcoding values is a problem
 
 An environment variable is a named value that lives outside your code, in the environment the process is running in, rather than being written directly into a source file. The slide deck's definition: "used to store values that change depending on the environment (development, production, testing), like database URLs, API keys, secrets, etc."
@@ -101,3 +129,83 @@ Environment variable: a configuration value supplied outside the source code, th
 `ConfigService.get<T>('KEY')`: reads a specific environment variable in a type-safe way.
 
 `process.env`: Node.js's own raw object holding every currently set environment variable, which `@nestjs/config` builds on top of.
+
+
+---
+
+## Interview Questions & Answers
+
+### Section 1: NestJS-Specific Interview Questions
+
+#### Q1. How does `@nestjs/config` operate, and what is the exact purpose of `isGlobal: true`?
+**Answer:**
+`@nestjs/config` internally wraps the `dotenv` and `dotenv-expand` libraries:
+1. **At Startup:** It locates the `.env` file (by default in the project root), parses the key-value pairs, and loads them into Node's runtime `process.env`.
+2. **`ConfigService` Wrapper:** It wraps raw `process.env` in an injectable provider (`ConfigService`) that offers type casting, default fallbacks, and validation.
+3. **`isGlobal: true`:**
+   In NestJS, a module's exported providers are private to modules that explicitly import it. If you have 20 feature modules and need configuration in all of them, you would normally have to write `imports: [ConfigModule]` in all 20 modules. Setting `isGlobal: true` in `ConfigModule.forRoot()` registers the module in the global scope once in `AppModule`, allowing any service anywhere in the application to inject `ConfigService` without re-importing `ConfigModule`.
+
+#### Q2. How can you enforce strict environment variable validation at application startup so NestJS refuses to boot if a required variable is missing?
+**Answer:**
+NestJS supports schema validation via libraries like `Joi`:
+1. Install `joi`: `npm install joi`.
+2. Pass a validation schema to `ConfigModule.forRoot`:
+   ```typescript
+   import * as Joi from 'joi';
+
+   ConfigModule.forRoot({
+     isGlobal: true,
+     validationSchema: Joi.object({
+       NODE_ENV: Joi.string().valid('development', 'production', 'test').default('development'),
+       PORT: Joi.number().default(3000),
+       DATABASE_URL: Joi.string().required(), // App will crash immediately on boot if missing!
+       JWT_SECRET: Joi.string().min(32).required(),
+     }),
+   })
+   ```
+If an operator deploys the container without setting `DATABASE_URL`, NestJS halts with a descriptive error before opening network ports, preventing silent runtime crashes later when user traffic hits database code.
+
+#### Q3. Why is injecting `ConfigService` vastly superior to accessing raw `process.env.KEY` directly across your codebase?
+**Answer:**
+1. **Type Safety & Generics:** `process.env.KEY` always returns `string | undefined`. `configService.get<number>('PORT')` returns a typed value, and with custom config namespaces, provides full autocomplete.
+2. **Fallback Defaults:** `configService.get('TIMEOUT', 5000)` allows clean in-code fallbacks.
+3. **Unit Test Isolation:** If a service reads `process.env.DATABASE_URL` directly, testing that service requires mutating global Node process environment state (`process.env.DATABASE_URL = 'mock'`), which leaks across parallel test runners. With `ConfigService`, you simply pass a mock config object into the constructor (`new MyService(mockConfigService)`).
+4. **Namespace Organization:** `@nestjs/config` allows grouping related settings into nested configuration factories (`registerAs('database', () => ({ ... }))`).
+
+---
+
+### Section 2: First-Principles Backend Engineering Questions (Language-Agnostic)
+
+#### Q1. Explain Factor III of the Twelve-Factor App methodology ("Config: Store config in the environment") from first principles.
+**Answer:**
+- **The Core Rule:** An application's source code should be completely agnostic to the environment it runs in. The exact same built binary or Docker image should run in Development, Staging, and Production without modifying a single line of code or recompiling.
+- **What is Config?**
+  Everything that varies between deployments:
+  - Database, Redis, and message queue connection URLs.
+  - Third-party API credentials (Stripe, Twilio, AWS keys).
+  - Canonical hostnames and port numbers.
+- **Litmus Test:** Could the application source code be made open-source on public GitHub this afternoon without compromising any credentials? If the answer is no, configuration is leaked into code.
+- **Why Environment Variables:** Environment variables are language-agnostic, OS-agnostic, supported by every container runtime (Docker, Kubernetes), and isolated from source code repositories.
+
+#### Q2. What is the critical distinction between "Build-Time Configuration" and "Runtime Configuration" in CI/CD pipelines?
+**Answer:**
+- **Build-Time Configuration (Bake-In):**
+  - Evaluated during the compile/build step (e.g., `npm run build` or `docker build`).
+  - Values are permanently embedded into the compiled JavaScript bundle or container image layers.
+  - *Catastrophic Flaw for Backends:* If database URLs or secrets are baked in during build, you have to build separate container images for staging and production, which violates the immutability of artifacts and permanently leaks secrets into Docker image layers inspectable via `docker history`.
+- **Runtime Configuration (Environment Injection):**
+  - Injected when the container is executed (`docker run -e DB_URL=...` or Kubernetes `SecretKeyRef`).
+  - The application reads these values from the host OS environment at the instant of process startup.
+  - *Benefit:* The exact same verified Docker image tested in staging is promoted directly to production; only the injected runtime environment variables change.
+
+#### Q3. Why are plain `.env` files forbidden in production enterprise environments, and how do Secret Management engines replace them?
+**Answer:**
+- **Why `.env` Files Fail in Production:**
+  1. **Persistence on Disk:** `.env` files live on the server file system. If a server is compromised via local file inclusion (LFI) or a backup disk snapshot is exposed, all production secrets are leaked in plain text.
+  2. **Zero Audit Trails:** Anyone with SSH access can read a `.env` file without leaving a log. There is no record of who accessed which secret or when.
+  3. **No Automatic Rotation:** If an API key is compromised, changing a `.env` file requires manually logging into every server, updating the file, and restarting processes.
+- **Enterprise Secret Management (AWS Secrets Manager, HashiCorp Vault, GCP Secret Manager):**
+  1. **Encryption at Rest & in Transit:** Secrets are encrypted using Hardware Security Modules (HSM) with KMS keys.
+  2. **Dynamic In-Memory Fetching:** The backend queries the secret manager API at startup using authenticated IAM roles without writing anything to disk.
+  3. **Automated Secret Rotation:** The engine rotates database passwords automatically every 30 days without downtime.
+  4. **Strict Audit Logs:** Every single access to a secret emits an immutable audit event (AWS CloudTrail) recording the identity, IP, and timestamp.

@@ -1,5 +1,44 @@
 # 11. Guards and Authorization
 
+## Prerequisites, Required Tools & Generator Commands
+
+Before implementing authentication and role-based guards, review the required packages and Nest CLI commands:
+
+### 1. Required Packages
+All core guard interfaces (`CanActivate`, `ExecutionContext`, `SetMetadata`, `UseGuards`) and `Reflector` are provided by the core packages:
+```bash
+npm install @nestjs/common @nestjs/core rxjs
+```
+(RxJS is required because `canActivate()` can return a `boolean`, a `Promise<boolean>`, or an `Observable<boolean>`.)
+
+### 2. Nest CLI Generator Commands for Guards and Custom Decorators
+You can generate guard files and custom decorator files with the Nest CLI:
+```bash
+# Generate AuthGuard:
+nest generate guard guards/auth
+# Shorthand:
+nest g gu guards/auth --no-spec
+
+# Generate RolesGuard:
+nest generate guard guards/roles
+# Shorthand:
+nest g gu guards/roles --no-spec
+
+# Generate Custom Decorator (e.g., @Roles()):
+nest generate decorator guards/roles/roles --no-spec
+# Shorthand:
+nest g d guards/roles/roles --no-spec
+```
+
+### 3. API Testing Tools (Sending Custom Headers)
+To test guards that inspect headers (like `Authorization` or `x-user-role`):
+- **Postman / Thunder Client**: Use the **Headers** tab to add `Authorization: Bearer my-secret-token` or `x-user-role: admin`.
+- **cURL**:
+  ```bash
+  curl -H "Authorization: Bearer my-secret-token" http://localhost:3000/product
+  curl -H "x-user-role: admin" http://localhost:3000/user-roles/admin-data
+  ```
+
 ## What "protecting a route" actually means
 
 The slides frame this well: protecting a route means restricting access to it so only authorized requests get through, for example only logged in users, or only users with a specific role like admin. A guard is the NestJS building block designed specifically for this decision: should this particular request be allowed to continue, or should it be stopped right here?
@@ -133,3 +172,95 @@ Guard: a class implementing `CanActivate`, deciding whether a request may procee
 `SetMetadata`: a NestJS helper for attaching custom metadata to a class or method, the foundation for building custom decorators like `@Roles()`.
 
 `Reflector`: a NestJS provider used to read metadata (attached via `SetMetadata`) back out at runtime, most commonly inside a guard.
+
+
+---
+
+## Interview Questions & Answers
+
+### Section 1: NestJS-Specific Interview Questions
+
+#### Q1. What is the fundamental architectural difference between NestJS Middleware and NestJS Guards? Why are Guards better for authorization?
+**Answer:**
+- **Middleware:**
+  - Inherited directly from Express. Runs early in the lifecycle before route resolution is complete.
+  - Middleware is dumb about the destination handler: it does **not** know which controller class or method will execute. It does not have access to route-level reflection metadata (like `@Roles('admin')`).
+  - Ideal for transport-level tasks: logging, CORS headers, gzip compression, request ID tagging.
+- **Guards:**
+  - Implements `CanActivate`. Executes **after** all middleware, but **before** interceptors, pipes, or route handlers run.
+  - Has access to the full `ExecutionContext`, meaning it knows the exact controller class (`context.getClass()`) and method (`context.getHandler()`) about to be invoked.
+  - Can read custom metadata attached via decorators using `Reflector`.
+  - Can return a boolean, `Promise<boolean>`, or `Observable<boolean>`, allowing clean async authentication without manually calling `next()`.
+  - Automatically throws `403 Forbidden` when returning `false`.
+
+#### Q2. What is `ExecutionContext` in NestJS, and how does it make guards protocol-agnostic?
+**Answer:**
+NestJS is designed to run not only HTTP servers (Express/Fastify), but also WebSockets (Socket.io), RPC microservices (gRPC, Kafka, RabbitMQ, NATS), and GraphQL servers.
+- `ArgumentsHost` provides an abstraction over raw arguments passed to a handler.
+- `ExecutionContext` extends `ArgumentsHost` and adds reflective capabilities:
+  - `context.getType()` returns `'http'`, `'ws'`, `'rpc'`, or `'graphql'`.
+  - `context.switchToHttp().getRequest()` extracts the HTTP request.
+  - `context.switchToWs().getClient()` extracts the WebSocket socket client.
+  - `context.switchToRpc().getData()` extracts the microservice message packet.
+  - `context.getClass()` / `context.getHandler()` returns the class and method references.
+This abstraction allows you to write a single authentication or rate-limiting guard that works identically whether a client connects via HTTP REST, GraphQL, or a WebSocket connection.
+
+#### Q3. How do `SetMetadata` and the `Reflector` service implement Role-Based Access Control (RBAC) in NestJS?
+**Answer:**
+The RBAC pattern in NestJS uses three cooperating elements:
+1. **Custom Decorator (`@Roles(...)`):**
+   Uses `SetMetadata('roles', roles)` to attach an array of allowed roles directly to a route handler or controller class at compile time:
+   ```typescript
+   export const Roles = (...roles: string[]) => SetMetadata('roles', roles);
+   ```
+2. **Controller Declaration:**
+   Annotates routes with the decorator:
+   ```typescript
+   @Post('create')
+   @Roles('admin', 'manager')
+   createProduct() { ... }
+   ```
+3. **Guard Evaluation (`RolesGuard` with `Reflector`):**
+   The guard injects the `Reflector` provider. Inside `canActivate(context)`, `reflector.getAllAndOverride<string[]>('roles', [context.getHandler(), context.getClass()])` extracts the required roles for the current route. It then inspects the user's role on the request object (attached previously during authentication) and verifies if `requiredRoles.includes(user.role)`. If matched, returns `true`; otherwise returns `false` (`403 Forbidden`).
+
+---
+
+### Section 2: First-Principles Backend Engineering Questions (Language-Agnostic)
+
+#### Q1. What is the precise distinction between Authentication (AuthN) and Authorization (AuthZ) in computer security?
+**Answer:**
+- **Authentication (AuthN) — "Who are you?":**
+  - The process of verifying an entity's identity.
+  - Evaluates credentials: username/password, cryptographic signatures, multi-factor tokens (TOTP), biometrics, or API keys.
+  - *Outcome:* Establishes a verified Principal (e.g., "The client making this request is User ID 481, email `alice@company.com`").
+  - *Failure Code:* HTTP `401 Unauthorized` (which semantically means "Unauthenticated").
+- **Authorization (AuthZ) — "What are you permitted to do?":**
+  - The process of verifying whether an authenticated identity has permission to perform a specific action on a specific resource.
+  - Evaluates access control policies: permissions, roles, access control lists (ACL), or tenancy boundaries.
+  - *Outcome:* Decides whether User ID 481 is permitted to execute `DELETE /customers/99`.
+  - *Failure Code:* HTTP `403 Forbidden` (The server understands who you are, but refuses access).
+
+#### Q2. Compare Role-Based Access Control (RBAC) with Attribute-Based Access Control (ABAC). When does RBAC break down?
+**Answer:**
+- **Role-Based Access Control (RBAC):**
+  - Permissions are grouped into roles (e.g., `Admin`, `Editor`, `Viewer`). Users are assigned roles.
+  - Rules are coarse-grained: `if (user.role === 'Admin') allow()`.
+  - *When RBAC Breaks Down (Role Explosion):*
+    RBAC cannot handle contextual or relational rules. Suppose a requirement states: "A user can edit an invoice *only if* they are the creator of the invoice, the invoice is still in 'Draft' status, and today is within the current billing cycle."
+    Attempting to model this with RBAC leads to thousands of artificial roles (`DraftInvoiceOwnerInBillingCycleRole`), which is completely unmaintainable.
+- **Attribute-Based Access Control (ABAC):**
+  - Evaluates policies based on four sets of attributes:
+    1. **Subject attributes:** User role, department, clearance level.
+    2. **Resource attributes:** Resource owner ID, document status, classification.
+    3. **Action attributes:** Read, Write, Delete, Approve.
+    4. **Environment attributes:** Current timestamp, client IP subnet, time of day.
+  - Expressed as dynamic boolean logic:
+    $$\text{Allow if: } \text{subject.id} == \text{resource.ownerId} \text{ AND } \text{resource.status} == 'DRAFT'$$
+  - Provides infinite granular flexibility without role explosion.
+
+#### Q3. What is the Principle of Least Privilege, and why must security policies be Deny-by-Default?
+**Answer:**
+- **Principle of Least Privilege (PoLP):** Every module, user, and service in an architecture must possess only the bare minimum set of permissions necessary to execute its specific duty, and not an ounce more.
+- **Allow-by-Default (Insecure Anti-Pattern):** Routes or endpoints are open to everyone unless an engineer remembers to manually decorate or protect them. When a developer creates a new endpoint (`/admin/delete-database`) and forgets to add `@UseGuards()`, the endpoint is catastrophically exposed to the public internet.
+- **Deny-by-Default (First-Principles Standard):**
+  The system assumes all routes and resources are strictly inaccessible unless an explicit, positive grant of permission is attached. If a guard fails to parse, if metadata is missing, or if an unexpected error occurs during authorization check, execution must immediately default to closed (`Fail-Closed` semantics).

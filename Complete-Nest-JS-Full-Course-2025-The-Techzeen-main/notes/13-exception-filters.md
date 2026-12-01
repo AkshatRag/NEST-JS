@@ -1,5 +1,27 @@
 # 13. Exception Filters
 
+## Prerequisites, Required Tools & Generator Commands
+
+Before writing custom exception filters, review the necessary packages and CLI generator commands:
+
+### 1. Required Packages & Type Definitions
+The `@Catch()` decorator, `ExceptionFilter` interface, `ArgumentsHost`, and HTTP exceptions (`HttpException`, `NotFoundException`, etc.) are provided by `@nestjs/common`. For typing Express `Request` and `Response`, `@types/express` is used:
+```bash
+# Core NestJS framework
+npm install @nestjs/common @nestjs/core
+
+# Express TypeScript type definitions
+npm install -D @types/express
+```
+
+### 2. Nest CLI Generator Command for Exception Filters
+To generate an exception filter file:
+```bash
+nest generate filter filters/http-exception
+# Shorthand:
+nest g f filters/http-exception --no-spec
+```
+
 ## The problem exception filters solve
 
 Without any special handling, if a piece of code inside a controller or service throws an error, the framework has to decide, on its own, what HTTP response to send back. NestJS actually already does something reasonable by default (it turns thrown `HttpException`s into a matching JSON error response), but you often want to control that shape yourself, for example to guarantee every single error response from your API has the exact same consistent structure (the same fields, in the same order, formatted the same way), no matter which part of the app threw the error. That is exactly what an exception filter is for: handling errors and exceptions in one centralized, consistent place, instead of scattering try/catch blocks with ad hoc response formatting all over your controllers.
@@ -84,3 +106,112 @@ Exception filter: a class that intercepts errors thrown during request handling 
 `ArgumentsHost`: the protocol-agnostic object passed to a filter's `catch` method, used to get the real request/response objects.
 
 `HttpException` (and its subclasses like `NotFoundException`): NestJS's built in error classes that carry an HTTP status code and a message.
+
+
+---
+
+## Interview Questions & Answers
+
+### Section 1: NestJS-Specific Interview Questions
+
+#### Q1. How does NestJS's default global exception layer behave when an unhandled error is thrown anywhere in an application?
+**Answer:**
+NestJS includes a built-in global exception filter that catches every unhandled exception:
+1. **If the thrown error is an instance of `HttpException` (or a subclass):**
+   NestJS extracts the status code and error message embedded in the exception, builds a JSON object containing `statusCode` and `message`, and sends the response.
+2. **If the thrown error is a generic JavaScript `Error` (e.g., `new Error('DB crashed')` or an unhandled null pointer error):**
+   NestJS recognizes this as an unhandled programmer or system error. It logs the full stack trace to the server console, but deliberately masks the response sent to the client:
+   ```json
+   {
+     "statusCode": 500,
+     "message": "Internal server error"
+   }
+   ```
+   This default behavior prevents internal database passwords, file system paths, or query syntax from leaking to attackers.
+
+#### Q2. What is the difference between `@Catch()` without arguments vs `@Catch(HttpException)`?
+**Answer:**
+- **`@Catch(HttpException)`:** The filter is strictly bound to instances of `HttpException` (and its subclasses like `BadRequestException`). Any non-HTTP error (such as a database driver connection failure, a syntax error, or an assertion error) bypasses this filter and is handled by the default NestJS handler.
+- **`@Catch()` (Unbound / Catch-All):** Intercepts **every single exception** thrown across the application, regardless of type or class hierarchy. This is the pattern used for creating a centralized, enterprise-wide error transformer that normalizes all errors (HTTP errors, validation errors, database driver exceptions, unknown panics) into a unified corporate error JSON envelope.
+
+#### Q3. How do you register an Exception Filter globally and still inject dependencies (like a Logger or ConfigService) into its constructor?
+**Answer:**
+If you register a filter using `app.useGlobalFilters(new HttpExceptionFilter())` inside `main.ts`, you are manually instantiating the filter with `new`. Because it is instantiated outside the IoC container, you cannot inject any dependencies into its constructor.
+
+**The Solution (`APP_FILTER` Token):**
+Register the filter directly as a provider inside any module (typically the root `AppModule`) using the special multi-provider token `APP_FILTER`:
+```typescript
+import { Module } from '@nestjs/common';
+import { APP_FILTER } from '@nestjs/core';
+import { HttpExceptionFilter } from './filters/http-exception.filter';
+
+@Module({
+  providers: [
+    {
+      provide: APP_FILTER,
+      useClass: HttpExceptionFilter,
+    },
+  ],
+})
+export class AppModule {}
+```
+NestJS automatically binds the filter globally across every controller, while fully resolving and injecting any constructor dependencies (e.g., `CustomLoggerService`) through the IoC container.
+
+---
+
+### Section 2: First-Principles Backend Engineering Questions (Language-Agnostic)
+
+#### Q1. Why is returning raw stack traces and internal database errors to external clients a severe security vulnerability (CWE-209: Information Exposure Through an Error Message)?
+**Answer:**
+When an unhandled exception occurs (e.g., in a database query), the raw error message often contains:
+- Table and column names (`Column 'usr_password_salt' not found in table 'tbl_users'`).
+- Database engine and exact version numbers (`PostgreSQL 14.2 on x86_64...`).
+- Internal absolute server file paths (`/var/app/src/database/postgres.service.ts:42`).
+- SQL query syntax fragments or un-sanitized client inputs.
+
+**How Attackers Exploit This (Reconnaissance):**
+Attackers deliberately submit malformed inputs to trigger errors. By inspecting stack traces, they map the exact software stack, detect vulnerable library versions with public CVEs, discover database schema structures, and craft targeted SQL injections or path traversal attacks. In production, error details must be logged securely to an internal log aggregator, while external clients receive only an opaque, sanitized Correlation ID (e.g., `{"error": "Internal Error", "reference": "ERR-91820"}`).
+
+#### Q2. What is the fundamental difference between Operational Errors and Programmer Errors in backend systems?
+**Answer:**
+- **Operational Errors (Expected Runtime Conditions):**
+  - Not bugs; these are inevitable situations that arise in normal production operations:
+    - Invalid client payload (validation failure).
+    - Network timeout when calling an external payment gateway.
+    - Database unique constraint collision (username already taken).
+    - File not found on S3.
+  - *Handling Strategy:* Catch cleanly, map to an appropriate HTTP status code (`400`, `409`, `502`), and return an actionable explanation so the client can correct the action or retry.
+- **Programmer Errors (Bugs / Invariants Violated):**
+  - True defects in code logic that should never happen:
+    - `TypeError: Cannot read properties of undefined`.
+    - Passing wrong parameter types to internal functions.
+    - Infinite recursive loop or stack overflow.
+  - *Handling Strategy:* Fail fast. Log the complete stack trace, alert on-call engineering via error monitoring (Sentry, Datadog), return a sanitized `500 Internal Server Error`, and let health checks or process supervisors restart the process if memory was corrupted.
+
+#### Q3. What is RFC 7807 (Problem Details for HTTP APIs), and why is standardizing API error formats critical for enterprise systems?
+**Answer:**
+In naive APIs, every endpoint invents its own error shape:
+- Endpoint A: `{"error": "User not found"}`
+- Endpoint B: `{"err_msg": "Invalid age", "code": 102}`
+- Endpoint C: `{"status": "fail", "details": [...]}`
+
+Frontend clients and API consumers are forced to write brittle parsing heuristics for every single endpoint.
+
+**RFC 7807 Standard (application/problem+json):**
+Establishes a standardized machine-readable envelope:
+```json
+{
+  "type": "https://api.example.com/errors/insufficient-funds",
+  "title": "Insufficient Funds",
+  "status": 403,
+  "detail": "Your account balance is $12.50, but the transfer cost is $25.00.",
+  "instance": "/accounts/12345/transfers/89",
+  "balance": 12.50
+}
+```
+- `type`: A URI identifying the human-readable documentation for this specific error type.
+- `title`: Short, human-readable summary that does not change between occurrences.
+- `status`: The HTTP status code.
+- `detail`: Human-readable explanation specific to this occurrence.
+- `instance`: A URI reference identifying the specific occurrence or endpoint that failed.
+Standardizing error envelopes makes client SDKs, logging dashboards, and frontend UI error alerts predictable across thousands of endpoints.

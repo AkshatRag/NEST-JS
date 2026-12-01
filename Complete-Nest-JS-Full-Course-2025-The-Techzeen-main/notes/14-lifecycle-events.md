@@ -1,5 +1,26 @@
 # 14. Lifecycle Events
 
+## Prerequisites, Required Tools & Generator Commands
+
+Before implementing lifecycle hooks, review the required tools and commands:
+
+### 1. Required Packages
+All lifecycle interfaces (`OnModuleInit`, `OnApplicationBootstrap`, `OnModuleDestroy`, `OnApplicationShutdown`) are built into `@nestjs/common` with zero external dependencies needed:
+```bash
+npm install @nestjs/common @nestjs/core
+```
+
+### 2. Nest CLI Generator Command
+To generate a service or provider that implements lifecycle hooks (such as `DatabaseService` in this repo):
+```bash
+nest generate service database
+# Shorthand:
+nest g s database --no-spec
+```
+
+### 3. Activating OS Signal Listeners in `main.ts`
+Remember that shutdown hooks require `app.enableShutdownHooks()` to be called in `main.ts` so the Node process listens for termination signals (`SIGINT`, `SIGTERM`).
+
 ## What a lifecycle hook is
 
 A NestJS application does not just spring into existence fully formed and then run forever unchanged. It goes through distinct stages: modules and their providers get created and initialized, the app finishes bootstrapping and starts accepting requests, and eventually the app shuts down. A lifecycle hook is a specially named method that NestJS will automatically call for you at one of these specific stages, if your class implements the matching interface. The slide deck's summary is exactly right: these are "special methods/hooks provided by NestJS, automatically called at different stages of a module/service/component's life, used to perform actions during creation or destruction."
@@ -97,3 +118,79 @@ Lifecycle hook: a specially named method NestJS automatically calls at a specifi
 `onApplicationShutdown`: runs when the application is shutting down, receiving the OS signal that triggered it.
 
 `enableShutdownHooks()`: the call in `main.ts` required for shutdown-related lifecycle hooks to actually be triggered at all.
+
+
+---
+
+## Interview Questions & Answers
+
+### Section 1: NestJS-Specific Interview Questions
+
+#### Q1. Detail the exact chronological sequence of NestJS lifecycle hooks during startup and shutdown.
+**Answer:**
+NestJS executes lifecycle hooks in two distinct phases:
+
+**Phase 1: Application Bootstrapping (Startup)**
+1. **Module Discovery & Instantiation:** The IoC container instantiates providers in topological dependency order.
+2. **`onModuleInit()`:** Called on every provider/controller/module immediately after its host module's dependencies have resolved.
+3. **`onApplicationBootstrap()`:** Called once **all modules** have completely initialized and all `onModuleInit` calls across the entire app have finished. The app is now ready to receive network traffic.
+4. **Server Listen:** `await app.listen(port)` starts the underlying HTTP listener.
+
+**Phase 2: Application Teardown (Shutdown - requires `enableShutdownHooks()`)**
+1. **Signal Interception:** Node receives an OS signal (`SIGTERM`, `SIGINT`).
+2. **`onModuleDestroy()`:** Called on providers/modules to stop accepting new work.
+3. **`beforeApplicationShutdown(signal?: string)`:** Called right after all `onModuleDestroy` handlers finish. Connections are still alive.
+4. **Listener Close:** Nest closes the underlying HTTP server so no new incoming connections can be established.
+5. **`onApplicationShutdown(signal?: string)`:** Final cleanup hook. Closing database pools, flushing logs to disk, and closing message broker connections.
+6. **Process Termination:** The Node.js runtime exits cleanly with status code `0`.
+
+#### Q2. What is the practical architectural difference between `onModuleInit()` and `onApplicationBootstrap()`?
+**Answer:**
+- **`onModuleInit()`:**
+  - Scoped to the module boundary.
+  - Ideal for local provider setup that does not depend on other modules having finished their initialization (e.g., initializing an in-memory cache map, compiling internal schemas, or testing a local database connection).
+  - *Risk:* If Module A tries to call a method on Module B inside `onModuleInit()`, Module B might not have finished its own setup yet.
+- **`onApplicationBootstrap()`:**
+  - Global application-level barrier.
+  - Guaranteed to execute only after **every single module and provider** in the entire application has successfully completed `onModuleInit()`.
+  - Ideal for cross-module coordination: pre-warming system caches, running database migration checks, initializing background cron workers, or sending a "Service Ready" notification to a service registry (Consul/Eureka).
+
+#### Q3. Why is calling `await app.close()` essential in integration tests and script executions?
+**Answer:**
+When writing integration or E2E tests with `Test.createTestingModule()`, if you simply let the test file finish without calling `await app.close()`:
+1. Active TCP connections (database connection pools, Redis clients, RabbitMQ channels) remain open in the background.
+2. The Node.js event loop detects active handles and refuses to exit, causing Jest to hang indefinitely with the warning: `"Jest did not exit one second after the test run has completed. This usually means that there are asynchronous operations that weren't stopped in your tests."`
+3. Calling `await app.close()` triggers all destruction hooks (`onModuleDestroy`, `onApplicationShutdown`), cleanly terminating all open socket connections and allowing the test runner to exit immediately.
+
+---
+
+### Section 2: First-Principles Backend Engineering Questions (Language-Agnostic)
+
+#### Q1. Why is connection pre-warming and connection pool management performed during startup rather than lazily on the first user request?
+**Answer:**
+- **Lazy Initialization (Cold First Request Anti-Pattern):**
+  - The application opens database connections or establishes TLS handshakes only when the first user request arrives.
+  - *Consequences:* The first user experiences massive latency spikes (TCP handshake + TLS negotiation + database authentication can easily add 500ms-2000ms). If multiple requests arrive simultaneously at startup, they trigger a "thundering herd" of parallel connection requests to the database, potentially overwhelming database connection limits.
+- **Eager Initialization (Pre-Warming in Lifecycle Startup):**
+  - During the bootstrap lifecycle, the backend pre-allocates a connection pool (e.g., 20 warm TCP connections).
+  - Validates credentials and schema access before opening network ports.
+  - If the database is unreachable or credentials are bad, the service crashes immediately (`Fail-Fast`) during deployment before registering as healthy with the load balancer, preventing user traffic from ever hitting a broken instance.
+
+#### Q2. How do Kubernetes Lifecycle Probes (Liveness, Readiness, Startup) coordinate with backend application lifecycle hooks?
+**Answer:**
+In modern container orchestrators (Kubernetes):
+1. **Startup Probe:** Probes `/health/startup`. Kubernetes waits until this returns `200` before evaluating other probes. Gives slow-starting apps time to boot without being killed prematurely.
+2. **Readiness Probe:** Probes `/health/ready`. Checks if the service is ready to accept user traffic (database connections connected, caches warmed up). If this fails or during shutdown, Kubernetes immediately removes the pod IP from the Service's endpoint routing pool so zero new requests are routed to this pod.
+3. **Liveness Probe:** Probes `/health/live`. Checks if the process is deadlocked or in an unrecoverable infinite loop. If it fails, Kubernetes kills and restarts the container.
+4. **Graceful Teardown Flow:**
+   - Kubernetes sends `SIGTERM` to the container and simultaneously removes the pod from endpoints.
+   - The container's shutdown hook intercepts `SIGTERM`.
+   - The app waits a brief grace period (e.g., 5 seconds) to finish handling in-flight requests that were already in the network pipe, closes database connections, and exits.
+
+#### Q3. What is a "Zombie Process" and a "Resource/File Descriptor Leak" when backend lifecycle cleanup is neglected?
+**Answer:**
+- **File Descriptor (FD) Leak:**
+  In Unix systems, everything is a file: open network sockets, database connections, log files, and pipes each consume a kernel File Descriptor. If an application continuously opens connections without closing them on shutdown or error, the OS reaches the process limit (`ulimit -n`, typically 1024 or 65535).
+  - *Result:* The server crashes with `EMFILE: too many open files` and cannot accept any new incoming HTTP requests.
+- **Zombie Process:**
+  When a child process spawned by the application (e.g., a background worker, PDF generator, or shell command) terminates, it remains in the OS process table as a "zombie" until the parent process reads its exit status (`waitpid()`). If the parent neglects process lifecycle management, zombie processes accumulate, exhausting the OS Process Identification (PID) table and preventing the server from launching any new processes.

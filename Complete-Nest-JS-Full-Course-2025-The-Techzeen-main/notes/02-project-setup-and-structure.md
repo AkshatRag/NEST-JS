@@ -1,5 +1,46 @@
 # 2. Project Setup and Structure
 
+## Prerequisites, Required Tools & Installation Commands
+
+To set up, install, and run this NestJS project structure from scratch, use the following tools and installation commands:
+
+### 1. Prerequisites & Global Tools
+- **Node.js** (v18.x or v20+ LTS)
+- **Nest CLI** (for running the app with `nest start --watch` and building):
+  ```bash
+  npm install -g @nestjs/cli
+  ```
+
+### 2. Install Project Dependencies
+If you have cloned or downloaded this project folder:
+```bash
+# Install all required dependencies listed in package.json
+npm install
+```
+
+### 3. Step-by-Step Installation Commands for All Libraries
+If you were installing every package used in this project manually:
+```bash
+# Production Runtime Dependencies:
+# Core NestJS framework and Express HTTP adapter
+npm install @nestjs/core @nestjs/common @nestjs/platform-express
+
+# Reflection metadata and RxJS (reactive extensions used by NestJS)
+npm install reflect-metadata rxjs
+
+# Environment variable management (.env support)
+npm install @nestjs/config
+
+# DTO validation and object transformation
+npm install class-validator class-transformer
+
+# Developer & Tooling Dependencies:
+npm install -D @nestjs/cli @nestjs/schematics @nestjs/testing
+npm install -D typescript ts-node tsconfig-paths @types/node @types/express
+npm install -D jest ts-jest supertest @types/jest @types/supertest
+npm install -D eslint prettier eslint-config-prettier eslint-plugin-prettier typescript-eslint globals
+```
+
 ## The npm scripts that run this project
 
 Open `package.json` and look at the `scripts` block:
@@ -104,3 +145,63 @@ Reading this line by line, in plain language:
 ## What to do next
 
 Read [03-architecture-overview.md](03-architecture-overview.md) next. It zooms out from `main.ts` and explains, at a conceptual level, how a request actually travels through a NestJS app once it is running, and how the pieces you saw scattered across the `src` folder relate to each other.
+
+
+---
+
+## Interview Questions & Answers
+
+### Section 1: NestJS-Specific Interview Questions
+
+#### Q1. Explain the internal execution flow of `src/main.ts` and what `NestFactory.create(AppModule)` does behind the scenes.
+**Answer:**
+`main.ts` is the application entry point. When `NestFactory.create(AppModule)` executes:
+1. **Module Graph Construction:** NestJS loads the root `AppModule`, recursively parses its `imports` array, builds a Directed Acyclic Graph (DAG) of all modules, and verifies there are no unresolvable circular dependencies.
+2. **IoC Container Resolution:** It scans all `providers` and `controllers`, reads their constructor metadata (`reflect-metadata`), instantiates providers in topological dependency order (dependencies before dependents), and caches them as singletons.
+3. **Route Discovery & Registration:** It inspects each controller's `@Controller('prefix')` and route method decorators (`@Get`, `@Post`), and registers them as route handlers on the underlying HTTP platform adapter (Express by default).
+4. **Pipeline Binding:** Any global pipes, filters, guards, and interceptors declared via `app.useGlobal*()` are bound to the routing pipeline.
+5. **Server Binding:** Finally, `await app.listen(port)` instructs the underlying HTTP server (e.g., Express's `http.createServer`) to bind to the network socket and accept connections.
+
+#### Q2. Why is `app.enableShutdownHooks()` not enabled by default in NestJS, and what does it do?
+**Answer:**
+- **What it does:** It registers listeners on operating system process termination signals (`SIGTERM`, `SIGINT`, etc.). When a signal is caught, instead of the process exiting immediately, NestJS executes teardown lifecycle hooks (`onModuleDestroy`, `beforeApplicationShutdown`, `onApplicationShutdown`) on all providers in reverse dependency order.
+- **Why not enabled by default:** Shutdown hooks consume system event listeners and increase memory overhead slightly. In environments like serverless functions (AWS Lambda, Google Cloud Functions), containers are frozen or spun down instantly by the cloud runtime without standard Unix signal handling, so automatic shutdown hooks can interfere with serverless lifecycles. For long-running servers and microservices in Docker/Kubernetes, you must explicitly enable them.
+
+#### Q3. What is the practical difference between `whitelist: true` and `forbidNonWhitelisted: true` in `ValidationPipe`?
+**Answer:**
+- **`whitelist: true`:** When set to `true`, the `ValidationPipe` strips away any incoming property from the request body that does not have an explicit validation decorator in the corresponding DTO. It silently ignores undeclared properties without throwing an error.
+- **`forbidNonWhitelisted: true`:** When combined with `whitelist: true`, if a client sends even a single property not declared in the DTO, `ValidationPipe` halts execution immediately and throws an HTTP `400 Bad Request` with an informative error message (e.g., `"property [extraField] should not exist"`).
+- **Security Impact:** Using both prevents **Mass Assignment Vulnerabilities**, where an attacker attempts to send malicious payload fields like `{"role": "admin", "isVerified": true}` on registration endpoints.
+
+---
+
+### Section 2: First-Principles Backend Engineering Questions (Language-Agnostic)
+
+#### Q1. Why do production backend systems strictly separate runtime `dependencies` from `devDependencies`, and how does this impact container security and deployment speed?
+**Answer:**
+- **Dependencies (`dependencies`):** Code required for the application to function in production (e.g., database drivers, HTTP frameworks, utility algorithms).
+- **Development Dependencies (`devDependencies`):** Tools required only to build, lint, format, type-check, and test the source code (e.g., TypeScript compiler, Jest, ESLint, Prettier, nodemon).
+
+**Engineering Impacts:**
+1. **Container Image Size & Cold Starts:** Multi-stage Docker builds prune `devDependencies` (via `npm prune --production` or installing only production dependencies in the runtime stage). This shrinks production Docker images from 1GB+ down to 100MB-200MB, significantly speeding up container image pulls in Kubernetes and CI/CD pipelines.
+2. **Attack Surface Reduction:** Development tools often include deep dependency trees with known Common Vulnerabilities and Exposures (CVEs). Excluding build tools from the final production container prevents attackers from exploiting vulnerabilities in dev tools in production environments.
+
+#### Q2. What is Graceful Shutdown in distributed systems, and what real-world failures happen if a process is terminated abruptly?
+**Answer:**
+Graceful shutdown is the process by which a server stops accepting new incoming traffic while allowing in-flight requests and background transactions to complete cleanly before the process exits.
+
+**Catastrophic Failures of Abrupt Termination (`kill -9` or missing signal handling):**
+1. **In-Flight Data Loss:** An HTTP request in the middle of executing a bank transfer or writing an order record to a database is terminated midway, leaving data in an inconsistent or orphaned state.
+2. **Database Connection Pool Exhaustion:** Database servers maintain connection pools with TCP keep-alives. If a backend node dies abruptly without sending TCP FIN/RST or closing database connections cleanly, the database server holds those connection slots open until a timeout (e.g., 10-30 minutes), potentially exhausting connection limits for other healthy backend nodes.
+3. **Message Queue Non-Acknowledgment:** A background worker pulling a message from RabbitMQ/Kafka gets terminated before acknowledging the message, causing redundant reprocessing or delayed dead-lettering.
+
+#### Q3. What is the difference between an application's Initialization Phase and its Request Execution Phase?
+**Answer:**
+- **Initialization Phase (Bootstrapping):**
+  - Executes once when the application starts up.
+  - Synchronous or heavy asynchronous operations: reading configuration files, parsing environment variables, establishing database connection pools, compiling route trees, and setting up the IoC dependency graph.
+  - High CPU and memory spike allowed during startup; failure here should crash fast (`fail-fast principle`) before the service registers as healthy to the load balancer.
+- **Request Execution Phase (Hot Path):**
+  - Executes millions of times per day for incoming network requests.
+  - Must be strictly optimized for low latency and zero unnecessary allocation overhead.
+  - Heavy initializations, file reads, or connection setups should **never** happen during the hot path.

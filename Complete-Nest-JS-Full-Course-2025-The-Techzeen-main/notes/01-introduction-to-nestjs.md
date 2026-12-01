@@ -1,5 +1,50 @@
 # 1. Introduction to NestJS
 
+## Prerequisites, Required Tools & Installation Commands
+
+Before diving into NestJS, you need to install the Node.js runtime and the official NestJS CLI tool.
+
+### 1. Required System Tools
+- **Node.js**: Version 18.x or 20.x+ LTS (download from [nodejs.org](https://nodejs.org/))
+- **npm** (comes with Node.js) or another package manager (yarn / pnpm)
+  Verify installation in your terminal:
+  ```bash
+  node -v
+  npm -v
+  ```
+
+### 2. Install NestJS CLI Globally
+The Nest CLI allows you to create projects and scaffold controllers, modules, and services with single commands:
+```bash
+npm install -g @nestjs/cli
+```
+Verify the CLI is installed:
+```bash
+nest --version
+```
+
+### 3. Create a Brand-New NestJS Project
+To create a new NestJS application from scratch:
+```bash
+nest new my-nest-app
+```
+(Choose `npm` when prompted for the package manager.)
+
+Navigate into your new project:
+```bash
+cd my-nest-app
+```
+
+### 4. Core Libraries Installed Behind the Scenes
+When a NestJS app is created, the CLI installs these core packages:
+```bash
+# Core framework and default HTTP platform (Express adapter)
+npm install @nestjs/core @nestjs/common @nestjs/platform-express
+
+# Required dependencies for decorator metadata and reactive programming (Observables)
+npm install reflect-metadata rxjs
+```
+
 ## What problem are we even solving
 
 Before touching NestJS, it helps to know what it is replacing. Node.js by itself is just a JavaScript runtime, it does not know anything about HTTP servers, routes, or requests. Most people's first backend framework is Express, which is very minimal. In Express, you write something like this:
@@ -56,3 +101,81 @@ Progressive framework: NestJS's own description of itself, meaning it does not f
 Decorator: a special piece of syntax starting with `@` that attaches metadata or behavior to a class, method, or property. Explained in depth once we hit controllers.
 
 TypeScript: a superset of JavaScript that adds static types, meaning types are checked while you are writing code, not only while the program is running.
+
+
+---
+
+## Interview Questions & Answers
+
+### Section 1: NestJS-Specific Interview Questions
+
+#### Q1. How does NestJS compare to bare Express, and what architectural paradigm does it introduce to the Node.js ecosystem?
+**Answer:**
+Express is an unopinionated, minimalist routing and middleware library for Node.js. While Express gives developers complete freedom, it does not provide an architectural blueprint. In real-world enterprise apps, this often leads to the "spaghetti architecture" problem: inconsistent folder layouts, business logic leaked into route handlers, tightly coupled modules, and lack of dependency inversion.
+
+NestJS sits on top of Express (or Fastify) as an abstraction layer. It brings enterprise-grade structure inspired by Angular and Spring Boot:
+1. **Enforced Modularity:** Code is logically grouped into Modules (`@Module()`), Controllers (`@Controller()`), and Providers (`@Injectable()`).
+2. **First-Class Dependency Injection (IoC):** Classes do not manually instantiate dependencies with `new`; the framework injects singletons or scoped instances automatically via reflection.
+3. **Cross-Cutting Pipeline:** Built-in lifecycle stages (Middleware $\rightarrow$ Guards $\rightarrow$ Interceptors $\rightarrow$ Pipes $\rightarrow$ Controller $\rightarrow$ Interceptors $\rightarrow$ Exception Filters).
+4. **Compile-Time Type Safety:** Native TypeScript design guarantees compile-time checks across request bodies, responses, and internal service communication.
+
+#### Q2. Can NestJS use an HTTP engine other than Express? How and why would you switch to Fastify?
+**Answer:**
+Yes. NestJS uses the **Adapter Pattern** (`HttpAdapterHost`) to decouple its framework internals from the underlying HTTP server. By default, it uses `@nestjs/platform-express`. However, it officially supports `@nestjs/platform-fastify`.
+
+- **Why switch to Fastify?**
+  Fastify is engineered for maximum throughput and low overhead, handling roughly 2x to 3x more requests per second than Express under heavy I/O benchmarks due to its internal schema compilation and optimized JSON serialization.
+- **How to switch:**
+  Install `@nestjs/platform-fastify`, and in `src/main.ts` pass the `FastifyAdapter`:
+  ```typescript
+  import { NestFactory } from '@nestjs/core';
+  import { FastifyAdapter, NestFastifyApplication } from '@nestjs/platform-fastify';
+  import { AppModule } from './app.module';
+
+  async function bootstrap() {
+    const app = await NestFactory.create<NestFastifyApplication>(
+      AppModule,
+      new FastifyAdapter()
+    );
+    await app.listen(3000, '0.0.0.0');
+  }
+  bootstrap();
+  ```
+- **Trade-offs:** Some Express-specific middleware (like certain passport strategies or multer configurations) require Fastify equivalents (`@fastify/multipart`, etc.).
+
+#### Q3. What role does `reflect-metadata` play in NestJS?
+**Answer:**
+JavaScript at runtime has no concept of TypeScript types because types are stripped during compilation (type erasure). NestJS relies on constructor parameter types to resolve dependencies automatically (Dependency Injection).
+
+When `experimentalDecorators` and `emitDecoratorMetadata` are set to `true` in `tsconfig.json`, the TypeScript compiler uses the `reflect-metadata` polyfill to serialize type information into hidden JavaScript metadata keys (like `'design:paramtypes'`). At application boot time (`NestFactory.create`), NestJS inspects this metadata using reflection to discover which service class needs to be instantiated and injected into which controller.
+
+---
+
+### Section 2: First-Principles Backend Engineering Questions (Language-Agnostic)
+
+#### Q1. What is the fundamental architectural trade-off between an unopinionated micro-framework and an opinionated monolithic framework?
+**Answer:**
+- **Unopinionated Frameworks (Express, Flask, Sinatra):**
+  - *Strengths:* Minimal runtime overhead, fast initial learning curve, total flexibility to choose database libraries, project layout, and abstractions.
+  - *Weaknesses:* Architectural consistency is entirely reliant on team discipline. As headcount and features scale, different engineers invent divergent architectural patterns in the same repo, leading to high cognitive load, hard-to-test code, and refactoring bottlenecks.
+- **Opinionated Frameworks (NestJS, Spring Boot, Ruby on Rails, Django):**
+  - *Strengths:* Standardized design patterns (MVC, DI, Layered Architecture). Any developer joining the team immediately knows where routing, data access, validation, and domain logic live. Built-in abstractions for security, testing, and error handling accelerate long-term velocity.
+  - *Weaknesses:* Higher initial learning curve, framework lock-in, and occasional overhead/boilerplate for trivial utility services.
+
+#### Q2. What is the Single Responsibility Principle (SRP) and Separation of Concerns (SoC) in backend services, and what failure modes arise when they are violated?
+**Answer:**
+- **Separation of Concerns (SoC):** A software architecture principle dictating that a program should be divided into distinct sections, where each section addresses a separate concern (e.g., transport protocol handling, business calculation, database persistence, authorization).
+- **Single Responsibility Principle (SRP):** An object or class should have only one reason to change.
+
+**Failure Modes When Violated:**
+1. **The "Fat Controller" Antipattern:** When HTTP controllers parse request headers, validate body formats, execute SQL/database queries, and format output directly.
+   - *Result:* If the database schema changes, the HTTP controller breaks. If the application is ported to a CLI command, WebSocket event, or gRPC message, none of the business logic can be reused because it is tightly entangled with HTTP `req`/`res` objects.
+2. **Untestability:** When networking and business logic are fused together, unit testing requires mocking network sockets, HTTP request objects, and database connections simultaneously, rendering fast, isolated unit tests impossible.
+
+#### Q3. How does compile-time static typing reduce defects and system downtime compared to dynamic duck-typing in backend distributed systems?
+**Answer:**
+In dynamically typed systems (e.g., raw JavaScript, Python without type annotations), errors such as `TypeError: Cannot read properties of undefined` or passing a string instead of an integer to a financial calculation function can only be discovered at runtime, often when hit by real user traffic.
+
+1. **Catching Boundary Mismatches Early:** Static typing forces the developer to explicitly define contracts (interfaces/types) between system layers. If a Service method changes its return type, the compiler immediately flags every broken caller across the entire codebase during the build step.
+2. **Self-Documenting Codebases:** Types act as living, compiler-enforced documentation. Engineers do not have to guess what fields a `Customer` object carries or inspect runtime logs to understand function inputs and outputs.
+3. **Refactoring Confidence:** Large-scale renames, structural migrations, and database schema updates can be verified systematically by compiler diagnostics before code is deployed to staging or production environments.
